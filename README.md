@@ -163,7 +163,28 @@ git diff | ./studio chat                          # piped text alone becomes the
 *   **Interactive chat** keeps the conversation and supports `/attach <files>`, `/web`, `/think`, `/system`, `/model`, `/clear` and `/save chat.md`. Ctrl-C stops a reply in progress.
 *   **Audio input**: WAV at any sample rate is converted automatically, and macOS converts M4A, MP3, AIFF and others with its built-in tools. On Linux and Windows, other formats need `ffmpeg`.
 *   **Scripting**: `status` and `models` accept `--json`. Errors go to stderr with a non-zero exit code, and `-o` saves results to a file.
-*   Run `./studio help` for every command and option. To use `studio` from any folder, add the project folder to your `PATH`, or symlink `studio` into `~/bin`. Set `STUDIO_URL` if the studio runs on a different port.
+*   Run `./studio help` for every command and option.
+
+### Running the launcher
+
+The project folder has two launchers: `studio` for macOS and Linux, and `studio.bat` for Windows. Both use the Node.js runtime that `./mac.sh`, `./linux.sh` or `windows.bat` installs in `app/tools/`, so run the studio's setup once and nothing else is needed. If that runtime isn't there, they use the Node.js on your `PATH` instead.
+
+| System | From the project folder | From anywhere |
+|---|---|---|
+| **macOS** (zsh or bash) | `./studio help` | `mkdir -p ~/bin && ln -s "$PWD/studio" ~/bin/studio`, then add `export PATH="$HOME/bin:$PATH"` to `~/.zshrc` |
+| **Linux** | `./studio help` | `mkdir -p ~/.local/bin && ln -s "$PWD/studio" ~/.local/bin/studio` (`~/.local/bin` is on the `PATH` in most distributions) |
+| **Windows** (Command Prompt) | `studio help` | Add the project folder to your user `PATH` (see below), then open a new terminal |
+| **Windows** (PowerShell) | `.\studio help` | Same as Command Prompt; after that, plain `studio help` works |
+
+*   **Use a symlink, not a copy**, on macOS and Linux. The launcher follows symlinks back to the project folder, but a copied `studio` can't find the rest of the CLI.
+*   **Windows `PATH`**: open *Settings → System → About → Advanced system settings → Environment Variables*, edit `Path` under your user variables and add the project folder. Or run this in PowerShell from the project folder:
+    ```powershell
+    [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$PWD", "User")
+    ```
+*   **Folder names** with spaces, parentheses or `&` work, and so do file names with them. Quote them as usual: `studio chat "Sum this up" -f "My Files/Q3 (final).xlsx"`.
+*   **Other port or machine**: set `STUDIO_URL` before running. That's `STUDIO_URL=http://127.0.0.1:1420 ./studio status` on macOS and Linux, `set STUDIO_URL=http://127.0.0.1:1420` in Command Prompt, and `$env:STUDIO_URL = "http://127.0.0.1:1420"` in PowerShell.
+*   **Exit codes** come through to the shell, to PowerShell's `$LASTEXITCODE` and to scripts: `0` on success, `1` on an error, such as when the studio isn't running.
+*   **"Node.js was not found"** means the studio's setup hasn't been run yet. Run `./mac.sh`, `./linux.sh` or `windows.bat` once, or install Node.js 20 or newer.
 
 ---
 
