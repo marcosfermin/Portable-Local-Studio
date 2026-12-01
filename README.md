@@ -8,7 +8,7 @@
 <h1 align="center">Portable AI Studio</h1>
 
 <p align="center">
-  <strong>A premium, zero-configuration local AI studio and offline GUI for Stable Diffusion (Image Generation), LLMs (Chat), Whisper (Speech-to-Text), and Kokoro (Text-to-Speech). Powered by hardware-accelerated GPU and NPU execution on Windows, Linux, and macOS.</strong>
+  <strong>A premium, zero-configuration local AI studio and offline GUI for Stable Diffusion (Image Generation), LLMs (Chat), Whisper (Speech-to-Text), and Kokoro (Text-to-Speech) that works directly with the files on your computer. Browse your folders, attach any file, and get answers without anything leaving your machine. Powered by hardware-accelerated GPU and NPU execution on Windows, Linux, and macOS.</strong>
 </p>
 
 <p align="center">
@@ -34,7 +34,7 @@
 <p align="center">
   <img src="docs/screenshots/chat.jpg" alt="Offline chat with a local LLM" width="900" />
   <br />
-  <sub><strong>Chat</strong> with local LLMs, fully offline</sub>
+  <sub><strong>Chat</strong> with local LLMs about your own files, fully offline</sub>
 </p>
 
 <table>
@@ -67,6 +67,7 @@
 * [Screenshots](#screenshots)
 * [What is Portable AI Studio?](#what-is-uncensored-ai-studio)
 * [Key Features](#key-features)
+* [Chat With Your Files](#chat-with-your-files)
 * [Workspace & Engine Architecture](#workspace-architecture)
 * [Supported Models](#supported-models)
 * [Folder Architecture](#folder-architecture)
@@ -85,9 +86,9 @@
 
 **Portable AI Studio** is a completely offline, zero-setup, self-contained AI studio for Windows, Linux, and macOS. Unlike cloud-based AI systems, it runs entirely on your own hardware with no censorship, tracking, subscriptions, or login requirements.
 
-It unifies four major local AI capabilities into one high-performance desktop interface:
+It brings local AI to the files you already have: open any document, spreadsheet, slide deck, recording, image, archive or code file from your own folders and work with it in a private chat. It does this through four local AI capabilities in one high-performance desktop interface:
 1. **🎨 Image Generation (Stable Diffusion):** Generate and edit high-quality images offline using `.safetensors`, `.gguf`, or `.ckpt` model weights.
-2. **💬 Text Chat (LLMs):** Converse privately with open-source language models (GGUF format) powered by official, high-performance `llama.cpp` backends.
+2. **💬 Text Chat (LLMs):** Converse privately with open-source language models (GGUF format) powered by official, high-performance `llama.cpp` backends. Browse your computer's files from inside the chat and attach any file type: documents become text, images go to vision models, and recordings are transcribed.
 3. **🎙️ Speech-to-Text (Whisper):** Transcribe voice recordings and speech to text in real-time with an integrated `whisper.cpp` engine.
 4. **🗣️ Text-to-Speech (Kokoro TTS):** Convert text outputs into highly natural, lifelike vocal audio offline using the `Kokoro-82M` ONNX model.
 
@@ -96,6 +97,8 @@ It unifies four major local AI capabilities into one high-performance desktop in
 ## <a id="key-features"></a>🌟 Key Features
 
 *   **100% Offline & Private:** Run inferences locally. No internet, telemetry, cloud logging, or API keys required.
+*   **Works With Your Local Files:** A built-in file browser opens your Home, Desktop, Documents, Downloads and external drives, so you can attach files without uploading them anywhere.
+*   **Attach Any File Type:** PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, notebooks, ZIP archives, code, images, audio and video are all accepted, by button, drag-and-drop or paste.
 *   **Zero-Install Portability:** Entire runtime (Node.js, models, GPU backends) is self-contained. Zero global system environment changes.
 *   **Auto-Configured Acceleration:** Auto-detects hardware specs to load CUDA (Nvidia), ROCm (AMD), Vulkan (Intel/AMD/NVIDIA), Metal (macOS), or OpenVINO (Intel NPU) backends.
 *   **Integrated Model Manager:** Paste Hugging Face URLs to download weights directly, or drag-and-drop local weights to import them.
@@ -104,12 +107,41 @@ It unifies four major local AI capabilities into one high-performance desktop in
 
 ---
 
+## <a id="chat-with-your-files"></a>📂 Chat With Your Files
+
+Text Chat is built to work with the files on your computer.
+
+**Ways to add files**
+*   **Folder button:** opens an in-app browser of your computer, with shortcuts to Home, Desktop, Documents, Downloads and mounted drives, a path bar you can paste into, a filter, and multi-select. **System dialog…** opens your operating system's own picker instead.
+*   **+ button:** the browser's standard upload dialog.
+*   **Drag and drop** files onto the message box, or **paste** them.
+
+**What the model receives**
+
+| File | Handled as |
+| :--- | :--- |
+| Images (PNG, JPEG, WebP, GIF, BMP, AVIF, ICO) | Image input for vision models (models with an `mmproj` file); otherwise a short description |
+| PDF | Text, page by page (scanned PDFs have no text to extract) |
+| Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) | Text; spreadsheets as CSV per sheet, slides with speaker notes |
+| OpenDocument (`.odt`, `.ods`, `.odp`), EPUB, RTF, Jupyter notebooks | Text |
+| ZIP archives | A list of the files inside plus the contents of any text files |
+| Code, Markdown, CSV, JSON, logs, subtitles and any other text file | Text, detected by content even without a file extension |
+| Audio and video | A transcript, when a Whisper speech model is installed |
+| Anything else | The file's name, type and size, plus any readable text inside it |
+
+One attachment is cut off after 200,000 characters so it fits in the model's context. Files are read by the local server and never leave your computer.
+
+> [!NOTE]
+> Browsing your computer's files only works from the computer running the studio. The server refuses these requests from other websites and from other devices, even when the studio is shared on your network with `UAIS_HOST=0.0.0.0`.
+
+---
+
 ## <a id="workspace-architecture"></a>⚙️ Workspace & Engine Architecture
 
 To avoid exhausting system RAM or VRAM, text and image engines are mutually exclusive by default. You can switch between workspaces inside the UI:
 
 *   **Image Generation Workspace:** Uses a dedicated `stable-diffusion.cpp` backend node. Model weights are stored in `app/models/`.
-*   **Text Chat Workspace:** Uses a portable `llama.cpp` server backend. Model weights (.gguf) are stored in `app/llm-models/`. A small Qwen2.5 Coder starter model can be downloaded directly from the Text Chat panel.
+*   **Text Chat Workspace:** Uses a portable `llama.cpp` server backend. Model weights (.gguf) are stored in `app/llm-models/`. A small Qwen2.5 Coder starter model can be downloaded directly from the Text Chat panel. Files you attach are read through the local server and converted in the browser before they reach the model.
 *   **Speech Worker (Whisper):** Runs a localized `whisper-cli` process to convert your vocal input to text.
 *   **Audio Output (Kokoro TTS):** Utilizes `kokoro-js` locally on the server side to read responses in natural voices.
 
@@ -279,8 +311,8 @@ Ensure you have a modern web browser installed. Follow the quick guide below for
 </details>
 
 <details>
-  <summary><strong> Attaching files in chat</strong></summary>
-  <p>Chat accepts any file: use the <strong>+</strong> button, drag and drop, paste, or the folder button to browse files on this computer (with a "System dialog…" option for your OS's own picker). Images go to vision models. PDFs, Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, notebooks, ZIP archives and any text or code file are converted to text. Audio and video are transcribed when a speech model is installed. Any other file is described by its type, size and the readable text inside it. One attachment is cut off after 200,000 characters so it fits the model's context.</p>
+  <summary><strong> An attached file shows up as a description instead of its contents</strong></summary>
+  <p>That happens when there is nothing readable to extract: an image sent to a model without vision support (load one with an <code>mmproj</code> file), a scanned PDF (export the pages as images and use a vision model), audio or video with no Whisper model installed (download one in Models), or a binary format. See <a href="#chat-with-your-files">Chat With Your Files</a> for how each type is handled.</p>
 </details>
 
 <details>
