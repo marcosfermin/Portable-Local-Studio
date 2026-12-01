@@ -15,6 +15,7 @@ import {
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { ingestFile } from "../utils/fileIngest";
+import { fitMessagesToContext } from "../utils/contextFit";
 import LocalFileBrowser from "./LocalFileBrowser";
 
 // Splits model reasoning from the answer. Reasoning is always extracted (and shown collapsed
@@ -660,16 +661,32 @@ function TextChat({
         systemPrompt.trim(),
         visionInstruction,
       ].filter(Boolean).join("\n\n");
-      const requestMessages = [
+      const thinkingEnabled = deepThinkEnabled;
+      const manualMaxTokens = textSettings?.maxTokens || 1024;
+      const contextSize = Number(status.settings?.contextSize || textSettings?.contextSize || 4096);
+
+      // Fit the request to the loaded context: drop the oldest turns first, then cut
+      // attached-file text. Room is kept for the reply and for web results.
+      const replyReserve = textSettings?.responseTokenMode === "manual"
+        ? (thinkingEnabled ? Math.max(manualMaxTokens, 1024) : manualMaxTokens)
+        : (thinkingEnabled ? 1536 : 768);
+      const webReserve = useWebSearch ? 2500 : 0;
+      const fitted = fitMessagesToContext([
         ...(combinedSystemPrompt ? [{ role: "system", content: combinedSystemPrompt }] : []),
         ...requestConversationMessages,
-      ];
-      const promptTokenEstimate = requestMessages.reduce((sum, message) => {
-        const messageText = Array.isArray(message.content)
-          ? message.content.map((item) => item.text || "").join(" ")
-          : (message.content || "");
-        return sum + estimateTokens(messageText);
-      }, 0);
+      ], {
+        contextSize,
+        reserveTokens: Math.min(replyReserve + webReserve, Math.floor(contextSize / 2)),
+        attachmentText: documentContext,
+      });
+      const requestMessages = fitted.messages;
+      if (!fitted.fits) {
+        throw new Error(`This message is too long for the model's ${contextSize.toLocaleString()}-token context, even after removing earlier messages and attached text. Shorten it, or reload the model with a larger context size in Settings.`);
+      }
+      if (fitted.droppedMessages || fitted.truncatedChars) {
+        console.info(`[chat] Fitted request to ${contextSize}-token context: dropped ${fitted.droppedMessages} earlier messages, cut ${fitted.truncatedChars} attachment characters.`);
+      }
+      const promptTokenEstimate = fitted.estimatedTokens;
       setTokenUsage({
         prompt_tokens: promptTokenEstimate,
         completion_tokens: 0,
@@ -685,8 +702,6 @@ function TextChat({
       let thinkingEndedAt = null;
       let thinkingDuration = 0;
 
-      const thinkingEnabled = deepThinkEnabled;
-      const manualMaxTokens = textSettings?.maxTokens || 1024;
       const effectiveMaxTokens = textSettings?.responseTokenMode === "manual"
         ? (thinkingEnabled ? Math.max(manualMaxTokens, 1024) : manualMaxTokens)
         : getAutoMaxResponseTokens(promptTokenEstimate, thinkingEnabled);

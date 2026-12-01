@@ -129,7 +129,7 @@ Text Chat is built to work with the files on your computer.
 | Audio and video | A transcript, when a Whisper speech model is installed |
 | Anything else | The file's name, type and size, plus any readable text inside it |
 
-One attachment is cut off after 200,000 characters so it fits in the model's context. Files are read by the local server and never leave your computer.
+Each request is fitted to the loaded model's context size before it is sent. Earlier messages are dropped first, then attached text is cut, with a note telling the model what was removed. Your question is always kept. To include more of a large file, reload the model with a larger context size in Settings. Each attachment is also capped at 200,000 characters. Files are read by the local server and never leave your computer.
 
 > [!NOTE]
 > Browsing your computer's files only works from the computer running the studio. The server refuses these requests from other websites and from other devices, even when the studio is shared on your network with `UAIS_HOST=0.0.0.0`.
