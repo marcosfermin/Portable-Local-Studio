@@ -68,6 +68,7 @@
 * [What is Portable AI Studio?](#what-is-uncensored-ai-studio)
 * [Key Features](#key-features)
 * [Chat With Your Files](#chat-with-your-files)
+* [Command Line (CLI)](#command-line)
 * [Workspace & Engine Architecture](#workspace-architecture)
 * [Supported Models](#supported-models)
 * [Folder Architecture](#folder-architecture)
@@ -99,6 +100,7 @@ It brings local AI to the files you already have: open any document, spreadsheet
 *   **100% Offline & Private:** Run inferences locally. No internet, telemetry, cloud logging, or API keys required.
 *   **Works With Your Local Files:** A built-in file browser opens your Home, Desktop, Documents, Downloads and external drives, so you can attach files without uploading them anywhere.
 *   **Attach Any File Type:** PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, notebooks, ZIP archives, code, images, audio and video are all accepted, by button, drag-and-drop or paste.
+*   **Full Command Line:** Chat with files, generate images, transcribe and speak from the terminal with `./studio`, and pipe text in and out of your scripts.
 *   **Zero-Install Portability:** Entire runtime (Node.js, models, GPU backends) is self-contained. Zero global system environment changes.
 *   **Auto-Configured Acceleration:** Auto-detects hardware specs to load CUDA (Nvidia), ROCm (AMD), Vulkan (Intel/AMD/NVIDIA), Metal (macOS), or OpenVINO (Intel NPU) backends.
 *   **Integrated Model Manager:** Paste Hugging Face URLs to download weights directly, or drag-and-drop local weights to import them.
@@ -133,6 +135,35 @@ Each request is fitted to the loaded model's context size before it is sent. Ear
 
 > [!NOTE]
 > Browsing your computer's files only works from the computer running the studio. The server refuses these requests from other websites and from other devices, even when the studio is shared on your network with `UAIS_HOST=0.0.0.0`.
+
+---
+
+## <a id="command-line"></a>⌨️ Command Line (CLI)
+
+Everything the studio does is also available from a terminal, with the `studio` command in the project folder (`studio.bat` on Windows). The CLI talks to the running studio, so start it first with `./mac.sh`, `./linux.sh` or `windows.bat`. Models, settings, the image gallery and voice outputs are shared with the web UI.
+
+```bash
+./studio status                                   # what is loaded
+./studio models                                   # installed models, plus ones you can download
+./studio load text qwen --ctx 16384               # load a model by name (any unique part of it)
+
+./studio chat                                     # interactive chat; type /help inside
+./studio chat "Summarize this" -f report.pdf -f budget.xlsx
+cat notes.md | ./studio chat "Turn this into a to-do list"
+git diff | ./studio chat                          # piped text alone becomes the message
+
+./studio image "a lighthouse at dusk, oil painting" -o lighthouse.png
+./studio transcribe meeting.m4a -o meeting.txt
+./studio speak "Your build finished" --voice af_bella --play
+./studio download speech base.en                  # with a progress bar
+./studio extract slides.pptx                      # show the text a file turns into
+```
+
+*   **Attach any file** with `-f` (repeatable). The CLI handles files the same way as the web chat (PDF, Office, OpenDocument, EPUB, ZIP, code, images for vision models, audio and video transcribed), and fits each request to the model's context in the same way.
+*   **Interactive chat** keeps the conversation and supports `/attach <files>`, `/web`, `/think`, `/system`, `/model`, `/clear` and `/save chat.md`. Ctrl-C stops a reply in progress.
+*   **Audio input**: WAV at any sample rate is converted automatically, and macOS converts M4A, MP3, AIFF and others with its built-in tools. On Linux and Windows, other formats need `ffmpeg`.
+*   **Scripting**: `status` and `models` accept `--json`. Errors go to stderr with a non-zero exit code, and `-o` saves results to a file.
+*   Run `./studio help` for every command and option. To use `studio` from any folder, add the project folder to your `PATH`, or symlink `studio` into `~/bin`. Set `STUDIO_URL` if the studio runs on a different port.
 
 ---
 
@@ -194,6 +225,7 @@ Portable-AI-Studio/
 ├── windows.bat                # Windows Launcher (Double-click entrypoint)
 ├── linux.sh                   # Linux Launcher (Terminal entrypoint)
 ├── mac.sh                     # macOS Launcher (Terminal entrypoint)
+├── studio / studio.bat        # Command-line interface (run ./studio help)
 ├── LICENSE                    # MIT Open Source License
 ├── .gitignore                 # Excludes models and output images from version control
 ├── README.md                  # Detailed system documentation
@@ -201,6 +233,7 @@ Portable-AI-Studio/
 │   ├── setup/                 # Platform setup and backend installers
 │   ├── reset/                 # Clean install & environment repair
 │   ├── server/                # UI web server and backend lifecycle manager
+│   ├── cli/                   # Command-line client (studio.cjs) and file extraction
 │   ├── workers/               # Local worker processes
 │   ├── build/                 # Optional source build helpers
 │   └── config/                # Runtime configuration catalogs

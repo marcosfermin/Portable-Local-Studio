@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Portable AI Studio command-line interface (macOS / Linux).
+# Usage: ./studio help
+# Tip: add this folder to your PATH, or symlink this file into ~/bin, to run `studio` anywhere.
+set -e
+
+# Resolve this script's real location, even when called through a symlink
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  case "$SOURCE" in /*) ;; *) SOURCE="$DIR/$SOURCE" ;; esac
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+case "$(uname -s)" in
+  Darwin) BUNDLED_NODE="$SCRIPT_DIR/app/tools/node-mac/bin/node" ;;
+  *)      BUNDLED_NODE="$SCRIPT_DIR/app/tools/node-linux/bin/node" ;;
+esac
+
+if [ -x "$BUNDLED_NODE" ]; then
+  NODE="$BUNDLED_NODE"
+elif command -v node >/dev/null 2>&1; then
+  NODE="$(command -v node)"
+else
+  echo "Node.js was not found. Run ./mac.sh or ./linux.sh once to install the bundled runtime." >&2
+  exit 1
+fi
+
+exec "$NODE" "$SCRIPT_DIR/scripts/cli/studio.cjs" "$@"
