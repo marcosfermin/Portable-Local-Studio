@@ -1220,6 +1220,41 @@ export async function pickModelFile(type) {
   return data.path || "";
 }
 
+// ── Local files (chat attachments from this computer) ──────────────────────────
+export async function getLocalFileRoots() {
+  const res = await fetch("/api/local-files/roots");
+  return await readJsonResponse(res, "The local server returned an invalid folder list.");
+}
+
+export async function listLocalDirectory(dirPath = "", { showHidden = false } = {}) {
+  const params = new URLSearchParams({ path: dirPath });
+  if (showHidden) params.set("hidden", "1");
+  const res = await fetch(`/api/local-files/list?${params.toString()}`);
+  return await readJsonResponse(res, "The local server returned an invalid folder listing.");
+}
+
+// Reads a file from disk through the local server and returns it as a File object
+export async function readLocalFile(filePath, { signal } = {}) {
+  const res = await fetch(`/api/local-files/read?${new URLSearchParams({ path: filePath }).toString()}`, { signal });
+  if (!res.ok) {
+    let message = `Could not open ${filePath}`;
+    try { message = (await res.json()).error || message; } catch (_) {}
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  const name = decodeURIComponent(res.headers.get("X-File-Name") || filePath.split(/[\\/]/).pop() || "file");
+  const lastModified = Number(res.headers.get("X-File-Modified")) || Date.now();
+  const type = blob.type === "application/octet-stream" ? "" : blob.type;
+  return new File([blob], name, { type, lastModified });
+}
+
+// Opens the system's own multi-select file dialog; resolves to the chosen paths ([] if cancelled)
+export async function pickLocalFiles() {
+  const res = await fetch("/api/local-files/pick", { method: "POST" });
+  const data = await readJsonResponse(res, "The local server returned an invalid file dialog response.");
+  return data.paths || [];
+}
+
 // Use a model file where it already is: the app keeps a link to it instead of a copy
 export async function linkModelFile(filePath, type) {
   const res = await fetch("/api/link-model", {

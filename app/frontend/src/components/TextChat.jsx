@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { LoaderCircle, Trash2, Square, X, ChevronDown, Globe2, Plus, PenLine, Lightbulb, Zap, FileText, ArrowUp, Brain, Mic, AudioLines, Image as ImageIcon, PanelLeft } from "lucide-react";
+import { LoaderCircle, Trash2, Square, X, ChevronDown, Globe2, Plus, PenLine, Lightbulb, Zap, FileText, ArrowUp, Brain, Mic, AudioLines, Image as ImageIcon, PanelLeft, FolderOpen } from "lucide-react";
 import {
   getBackendStatus,
   stopServer,
@@ -9,10 +9,13 @@ import {
   streamChatWithLlm,
   startLlm,
   stopLlm,
+  readLocalFile,
+  formatBytes,
 } from "../services/api";
 import katex from "katex";
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "katex/dist/katex.min.css";
+import { ingestFile } from "../utils/fileIngest";
+import LocalFileBrowser from "./LocalFileBrowser";
 
 // Splits model reasoning from the answer. Reasoning is always extracted (and shown collapsed
 // when Deep Think is off), because some models think even when it was not requested.
@@ -224,125 +227,88 @@ function TextChat({
     resizeComposerInput();
   }, [input, resizeComposerInput]);
 
-  const isImage = (file) => {
-    return /\.(jpe?g|png|webp)$/i.test(file.name) || file.type.startsWith("image/");
-  };
-
-  const isTextFile = (file) => {
-    return /\.(txt|md|csv|js|jsx|ts|tsx|py|json|css|html|java|cpp|c|h|rs|go|sh|bat|xml|yaml|yml)$/i.test(file.name) || file.type.startsWith("text/");
-  };
-
-  const optimizeImageForVision = (file, maxSide = 1024, quality = 0.92) => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
-    reader.onload = () => {
-      const originalDataUrl = reader.result;
-      const img = new Image();
-      img.onerror = () => reject(new Error(`Could not decode ${file.name}`));
-      img.onload = () => {
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, width, height);
-        const sendDataUrl = canvas.toDataURL("image/jpeg", quality);
-        resolve({
-          previewDataUrl: originalDataUrl,
-          sendDataUrl,
-          originalWidth: img.width,
-          originalHeight: img.height,
-          width,
-          height,
+  // Every file type is accepted: ingestFile turns images into vision input and everything
+  // else into text (parsed documents, transcripts, or a description of binary files).
+  // A placeholder chip shows while each file is processed.
+  const addFiles = useCallback((fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    files.forEach((file) => {
+      const pendingId = `pending_${Math.random().toString(36).slice(2, 10)}`;
+      setAttachments((prev) => [...prev, { id: pendingId, type: "pending", name: file.name, size: file.size, status: "Reading…" }]);
+      const setPendingStatus = (statusText) => setAttachments((prev) => prev.map((att) => (att.id === pendingId ? { ...att, status: statusText } : att)));
+      ingestFile(file, { supportsVision, onStatus: setPendingStatus })
+        .then((attachment) => {
+          setAttachments((prev) => prev.map((att) => (att.id === pendingId ? attachment : att)));
+        })
+        .catch((err) => {
+          setAttachments((prev) => prev.filter((att) => att.id !== pendingId));
+          showAlert({ title: "Couldn't attach file", message: `${file.name}: ${err.message || String(err)}`, danger: true });
         });
-      };
-      img.src = originalDataUrl;
-    };
-    reader.readAsDataURL(file);
-  });
+    });
+  }, [supportsVision, showAlert]);
 
   const handleFileChange = (e) => {
-    const files = Array.from(e.target.files);
-    if (!files || files.length === 0) return;
-
-    files.forEach((file) => {
-      if (isImage(file)) {
-        if (!supportsVision) {
-          showAlert({
-            title: "Vision Model Required",
-            message: "To attach images, please select and load a multimodal/vision model with an mmproj file.",
-            danger: true,
-          });
-          return;
-        }
-        optimizeImageForVision(file)
-          .then((image) => {
-            setAttachments((prev) => [
-              ...prev,
-              {
-                id: Math.random().toString(36).substring(7),
-                file,
-                type: "image",
-                name: file.name,
-                dataUrl: image.previewDataUrl,
-                sendDataUrl: image.sendDataUrl,
-                width: image.width,
-                height: image.height,
-                originalWidth: image.originalWidth,
-                originalHeight: image.originalHeight,
-              },
-            ]);
-          })
-          .catch((err) => {
-            showAlert({ title: "Image Error", message: err.message || String(err), danger: true });
-          });
-      } else if (isTextFile(file)) {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          setAttachments((prev) => [
-            ...prev,
-            {
-              id: Math.random().toString(36).substring(7),
-              file,
-              type: "document",
-              name: file.name,
-              content: event.target.result,
-            },
-          ]);
-        };
-        reader.readAsText(file);
-      } else if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
-        extractPdfText(file)
-          .then((text) => {
-            if (!text.trim()) {
-              throw new Error(`"${file.name}" has no extractable text (it may be a scanned image). Export the pages as images and attach those to a vision model instead.`);
-            }
-            setAttachments((prev) => [
-              ...prev,
-              {
-                id: Math.random().toString(36).substring(7),
-                file,
-                type: "document",
-                name: file.name,
-                content: text,
-              },
-            ]);
-          })
-          .catch((err) => {
-            showAlert({ title: "PDF Error", message: err.message || String(err), danger: true });
-          });
-      } else {
-        showAlert({
-          title: "Unsupported File",
-          message: `File "${file.name}" is not supported. Please select an image (JPEG, PNG, WEBP), a PDF, or a text/code file.`,
-          danger: true,
-        });
-      }
-    });
-
+    addFiles(e.target.files);
     e.target.value = "";
+  };
+
+  const [showLocalBrowser, setShowLocalBrowser] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const canAttach = status.ready && !isBusy;
+  const attachmentsPending = attachments.some((att) => att.type === "pending");
+
+  const attachLocalPaths = useCallback((paths) => {
+    paths.forEach((filePath) => {
+      const name = filePath.split(/[\\/]/).pop();
+      const pendingId = `pending_${Math.random().toString(36).slice(2, 10)}`;
+      setAttachments((prev) => [...prev, { id: pendingId, type: "pending", name, status: "Opening…" }]);
+      readLocalFile(filePath)
+        .then((file) => {
+          setAttachments((prev) => prev.filter((att) => att.id !== pendingId));
+          addFiles([file]);
+        })
+        .catch((err) => {
+          setAttachments((prev) => prev.filter((att) => att.id !== pendingId));
+          showAlert({ title: "Couldn't open file", message: err.message || String(err), danger: true });
+        });
+    });
+  }, [addFiles, showAlert]);
+
+  const dragHasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+
+  const composerDropHandlers = {
+    onDragEnter: (event) => {
+      if (!dragHasFiles(event)) return;
+      event.preventDefault();
+      dragDepthRef.current += 1;
+      if (canAttach) setIsDragOver(true);
+    },
+    onDragOver: (event) => {
+      if (!dragHasFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = canAttach ? "copy" : "none";
+    },
+    onDragLeave: (event) => {
+      if (!dragHasFiles(event)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setIsDragOver(false);
+    },
+    onDrop: (event) => {
+      if (!dragHasFiles(event)) return;
+      event.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      if (!canAttach) return;
+      addFiles(event.dataTransfer.files);
+    },
+  };
+
+  const handleComposerPaste = (event) => {
+    const files = Array.from(event.clipboardData?.files || []);
+    if (!files.length || !canAttach) return;
+    event.preventDefault();
+    addFiles(files);
   };
 
   useEffect(() => {
@@ -600,7 +566,7 @@ function TextChat({
   const sendMessage = async () => {
     const text = input.trim();
     const hasAttachments = attachments.length > 0;
-    if ((!text && !hasAttachments) || isBusy || !status.ready) return;
+    if ((!text && !hasAttachments) || isBusy || !status.ready || attachmentsPending) return;
 
     let convId = activeConversationId;
     let isNew = false;
@@ -919,17 +885,25 @@ function TextChat({
   ];
 
   const composer = (
-    <div className="chat-composer">
+    <div className={`chat-composer ${isDragOver ? "drag-over" : ""}`} {...composerDropHandlers}>
       {attachments.length > 0 && (
         <div className="chat-attachments">
           {attachments.map((att) => (
-            <div key={att.id} className="chat-attachment">
+            <div key={att.id} className={`chat-attachment ${att.type === "pending" ? "pending" : ""}`}>
               {att.type === "image" ? (
                 <img src={att.dataUrl} alt="" className="chat-attachment-thumb" />
+              ) : att.type === "pending" ? (
+                <LoaderCircle size={16} aria-hidden="true" className="files-spin" style={{ flexShrink: 0 }} />
               ) : (
                 <FileText size={16} aria-hidden="true" style={{ flexShrink: 0 }} />
               )}
-              <span className="chat-attachment-name" title={att.name}>{att.name}</span>
+              <span
+                className="chat-attachment-name"
+                title={att.type === "pending" ? `${att.name} — ${att.status}` : `${att.name}${att.size != null ? ` (${formatBytes(att.size)})` : ""}${att.truncated ? " — truncated to fit" : ""}`}
+              >
+                {att.name}
+              </span>
+              {att.type === "pending" && <span className="chat-attachment-meta">{att.status}</span>}
               <button
                 type="button"
                 className="chat-attachment-remove"
@@ -949,6 +923,7 @@ function TextChat({
           className="chat-composer-textarea"
           value={input}
           onChange={(event) => setInput(event.target.value)}
+          onPaste={handleComposerPaste}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
@@ -968,11 +943,21 @@ function TextChat({
               type="button"
               className="chat-composer-icon-btn"
               onClick={() => fileInputRef.current?.click()}
-              disabled={!status.ready || isBusy}
-              aria-label="Attach files"
-              title={status.ready ? "Attach files (text/code) or images (vision models only)" : "Load a model to attach files"}
+              disabled={!canAttach}
+              aria-label="Upload files"
+              title={status.ready ? "Upload any file (you can also drag & drop or paste)" : "Load a model to attach files"}
             >
               <Plus size={20} />
+            </button>
+            <button
+              type="button"
+              className="chat-composer-icon-btn"
+              onClick={() => setShowLocalBrowser(true)}
+              disabled={!canAttach}
+              aria-label="Browse files on this computer"
+              title={status.ready ? "Browse files on this computer" : "Load a model to attach files"}
+            >
+              <FolderOpen size={18} />
             </button>
             <button
               type="button"
@@ -1079,9 +1064,9 @@ function TextChat({
                 type="button"
                 className="chat-composer-send-btn"
                 onClick={sendMessage}
-                disabled={(!input.trim() && attachments.length === 0) || !status.ready}
+                disabled={(!input.trim() && attachments.length === 0) || !status.ready || attachmentsPending}
                 aria-label="Send message"
-                title="Send message"
+                title={attachmentsPending ? "Waiting for attachments to finish processing" : "Send message"}
               >
                 <ArrowUp size={18} strokeWidth={2.25} />
               </button>
@@ -1094,6 +1079,7 @@ function TextChat({
 
   return (
     <div className="text-chat-layout">
+      <LocalFileBrowser open={showLocalBrowser} onClose={() => setShowLocalBrowser(false)} onAttach={attachLocalPaths} />
       <section className="text-chat-main" aria-label="Chat">
         {loadingModel ? (
           <div className="chat-home">
@@ -1252,21 +1238,6 @@ function TextChat({
 }
 // PDF text is extracted in the browser, so PDFs work with every model, not only vision ones.
 // pdf.js is loaded on first use to keep it out of the main bundle.
-async function extractPdfText(file) {
-  const pdfjs = await import("pdfjs-dist");
-  pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-  const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-  const pages = [];
-  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-    const page = await pdf.getPage(pageNumber);
-    const textContent = await page.getTextContent();
-    const text = textContent.items.map((item) => (item.str || "") + (item.hasEOL ? "\n" : " ")).join("").trim();
-    if (text) pages.push(`[Page ${pageNumber}]\n${text}`);
-  }
-  await pdf.destroy();
-  return pages.join("\n\n");
-}
-
 function MathFormula({ tex, display = false }) {
   const html = katex.renderToString(tex, { displayMode: display, throwOnError: false, output: "html" });
   return display

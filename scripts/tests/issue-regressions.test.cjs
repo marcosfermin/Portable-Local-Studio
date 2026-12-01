@@ -252,9 +252,37 @@ test("image generator exposes the wired negative prompt", () => {
 
 test("text chat accepts document attachments without requiring a vision model", () => {
   const chat = read("app/frontend/src/components/TextChat.jsx");
-  assert.match(chat, /disabled=\{!status\.ready \|\| isBusy\}/);
-  assert.match(chat, /type: "document"/);
-  assert.match(chat, /if \(!supportsVision\)[\s\S]*?Vision Model Required/);
+  assert.match(chat, /const canAttach = status\.ready && !isBusy/);
+  assert.match(chat, /disabled=\{!canAttach\}/);
+  assert.match(chat, /ingestFile\(file, \{ supportsVision/);
+  const ingest = read("app/frontend/src/utils/fileIngest.js");
+  assert.match(ingest, /type: "document"/);
+  // Without vision, images are described as text instead of being sent as image input
+  assert.match(ingest, /if \(supportsVision\)[\s\S]*?type: "image"[\s\S]*?no vision support/);
+});
+
+test("chat accepts any file type and can attach files from this computer", () => {
+  const ingest = read("app/frontend/src/utils/fileIngest.js");
+  for (const kind of ["docx", "xlsx", "pptx", "epub", "odf", "rtf", "transcript", "archive", "binary"]) {
+    assert.match(ingest, new RegExp(`"${kind}"`));
+  }
+  const chat = read("app/frontend/src/components/TextChat.jsx");
+  assert.match(chat, /onDrop:/);
+  assert.match(chat, /onPaste=\{handleComposerPaste\}/);
+  assert.match(chat, /<LocalFileBrowser/);
+});
+
+test("local file routes only answer same-origin requests from this machine", () => {
+  const server = read("scripts/server/serve.cjs");
+  assert.match(server, /function isTrustedLocalFileRequest\(req\)/);
+  assert.match(server, /isLoopbackAddress\(req\.socket\?\.remoteAddress\)/);
+  assert.match(server, /LOOPBACK_HOSTS\.has\(host\)/);
+  assert.match(server, /sec-fetch-site/);
+  // The local-file router runs before any route that adds a wildcard CORS header
+  const routerIndex = server.indexOf('req.url.startsWith("/api/local-files/")');
+  assert.ok(routerIndex > 0 && routerIndex < server.indexOf("// CORS preflight"));
+  const handler = server.slice(server.indexOf("async function handleLocalFileRequest"), server.indexOf("// ── HTTP Server"));
+  assert.doesNotMatch(handler, /Access-Control-Allow-Origin/);
 });
 
 test("issue 90: llama.cpp backend updates on release bumps and mllama fails with a clear message", () => {
@@ -291,7 +319,7 @@ test("issue 85: chat shows reasoning, scrolls only the message list, renders tab
   assert.doesNotMatch(chat, /\.scrollIntoView\(/);
   assert.match(chat, /type: "table"/);
   assert.match(chat, /katex\.renderToString/);
-  assert.match(chat, /extractPdfText/);
+  assert.match(read("app/frontend/src/utils/fileIngest.js"), /extractPdfText/);
   const server = read("scripts/server/serve.cjs");
   assert.match(server, /async function planWebSearchQuery/);
 });

@@ -6137,8 +6137,210 @@ function json(res, code, obj) {
   res.end(body);
 }
 
+// ── Local file access ─────────────────────────────────────────────────────────
+// Lets the chat browse and attach files from this computer. Because the rest of the API
+// answers any origin, these routes are stricter: the request must come from this machine,
+// be addressed to a loopback host name (blocks DNS rebinding), and be sent by the app's own
+// page (blocks other websites). Responses carry no CORS header.
+const LOCAL_FILE_MAX_BYTES = 1024 * 1024 * 1024;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function isLoopbackAddress(address) {
+  const value = String(address || "");
+  return value === "::1" || value.startsWith("127.") || value.startsWith("::ffff:127.");
+}
+
+function isTrustedLocalFileRequest(req) {
+  if (!isLoopbackAddress(req.socket?.remoteAddress)) return false;
+  let host;
+  try {
+    host = new URL(`http://${req.headers.host || ""}`).hostname;
+  } catch (_) {
+    return false;
+  }
+  if (!LOOPBACK_HOSTS.has(host)) return false;
+  const site = req.headers["sec-fetch-site"];
+  if (site && site !== "same-origin" && site !== "none") return false;
+  const origin = req.headers.origin;
+  if (origin && origin !== "null") {
+    try {
+      if (new URL(origin).host !== req.headers.host) return false;
+    } catch (_) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function localFileJson(res, code, obj) {
+  res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(obj));
+}
+
+function resolveLocalPath(input) {
+  let value = String(input || "").trim().replace(/^["']|["']$/g, "");
+  if (!value) return os.homedir();
+  if (value.startsWith("file://")) value = fileURLToPathSafe(value);
+  if (value === "~" || value.startsWith("~/") || value.startsWith("~\\")) value = path.join(os.homedir(), value.slice(1));
+  if (!path.isAbsolute(value)) throw Object.assign(new Error("Enter a full path, starting from the drive or your home folder."), { status: 400 });
+  return path.resolve(value);
+}
+
+function fileURLToPathSafe(value) {
+  try {
+    return require("url").fileURLToPath(value);
+  } catch (_) {
+    return decodeURIComponent(new URL(value).pathname);
+  }
+}
+
+function getLocalFileRoots() {
+  const home = os.homedir();
+  const roots = [{ name: "Home", path: home }];
+  for (const name of ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies", "Videos"]) {
+    const dir = path.join(home, name);
+    try { if (fs.statSync(dir).isDirectory()) roots.push({ name, path: dir }); } catch (_) {}
+  }
+  if (process.platform === "win32") {
+    for (const letter of "CDEFGHIJKLMNOPQRSTUVWXYZ") {
+      const drive = `${letter}:\\`;
+      try { fs.accessSync(drive); roots.push({ name: `${letter}:`, path: drive }); } catch (_) {}
+    }
+  } else {
+    roots.push({ name: "Computer", path: "/" });
+    const volumeDirs = process.platform === "darwin" ? ["/Volumes"] : ["/media", "/mnt", path.join("/media", os.userInfo().username), path.join("/run/media", os.userInfo().username)];
+    for (const base of volumeDirs) {
+      try {
+        for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+          if (entry.name.startsWith(".")) continue;
+          const full = path.join(base, entry.name);
+          try { if (fs.statSync(full).isDirectory() && !roots.some((r) => r.path === full)) roots.push({ name: entry.name, path: full }); } catch (_) {}
+        }
+      } catch (_) {}
+    }
+  }
+  return roots;
+}
+
+function listLocalDirectory(dirPath, showHidden) {
+  const stats = fs.statSync(dirPath);
+  if (!stats.isDirectory()) throw Object.assign(new Error(`${dirPath} is not a folder.`), { status: 400 });
+  const entries = [];
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    if (!showHidden && (entry.name.startsWith(".") || entry.name.startsWith("$"))) continue;
+    const full = path.join(dirPath, entry.name);
+    let st = null;
+    try { st = fs.statSync(full); } catch (_) { /* broken link or no permission */ }
+    entries.push({
+      name: entry.name,
+      path: full,
+      isDir: st ? st.isDirectory() : entry.isDirectory(),
+      size: st && st.isFile() ? st.size : null,
+      modified: st ? st.mtimeMs : null,
+    });
+  }
+  entries.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) : a.isDir ? -1 : 1));
+  const parent = path.dirname(dirPath);
+  return { path: dirPath, parent: parent !== dirPath ? parent : null, sep: path.sep, entries };
+}
+
+function pickLocalFilesWithDialog() {
+  const prompt = "Choose files to attach";
+  let command;
+  let args;
+  if (process.platform === "darwin") {
+    command = "osascript";
+    args = ["-e", "activate", "-e", [
+      `set picked to choose file with prompt ${JSON.stringify(prompt)} with multiple selections allowed`,
+      "set out to \"\"",
+      "repeat with f in picked",
+      "set out to out & POSIX path of f & linefeed",
+      "end repeat",
+      "return out",
+    ].join("\n")];
+  } else if (process.platform === "win32") {
+    command = "powershell";
+    args = ["-NoProfile", "-STA", "-Command", [
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "$d = New-Object System.Windows.Forms.OpenFileDialog",
+      `$d.Title = '${prompt}'`,
+      "$d.Multiselect = $true",
+      "$f = New-Object System.Windows.Forms.Form -Property @{TopMost = $true}",
+      "if ($d.ShowDialog($f) -eq 'OK') { [Console]::Out.Write(($d.FileNames -join \"`n\")) }",
+    ].join("; ")];
+  } else {
+    command = "zenity";
+    args = ["--file-selection", "--multiple", "--separator=\n", `--title=${prompt}`];
+  }
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { timeout: 10 * 60 * 1000, windowsHide: false }, (err, stdout) => {
+      const paths = String(stdout || "").split(/\r?\n/).map((p) => p.trim()).filter(Boolean);
+      if (paths.length) return resolve(paths);
+      if (err && err.code === "ENOENT") return reject(Object.assign(new Error("This system has no file dialog helper. Use the in-app browser instead."), { status: 501 }));
+      resolve([]);
+    });
+  });
+}
+
+async function handleLocalFileRequest(req, res) {
+  if (!isTrustedLocalFileRequest(req)) {
+    return localFileJson(res, 403, { ok: false, error: "Local file access is only available from the app on this computer." });
+  }
+  const parsed = new URL(req.url, "http://localhost");
+  try {
+    // GET /api/local-files/roots
+    if (parsed.pathname === "/api/local-files/roots" && req.method === "GET") {
+      return localFileJson(res, 200, { ok: true, home: os.homedir(), sep: path.sep, roots: getLocalFileRoots() });
+    }
+    // GET /api/local-files/list?path=...&hidden=1
+    if (parsed.pathname === "/api/local-files/list" && req.method === "GET") {
+      const dir = resolveLocalPath(parsed.searchParams.get("path"));
+      return localFileJson(res, 200, { ok: true, ...listLocalDirectory(dir, parsed.searchParams.get("hidden") === "1") });
+    }
+    // GET /api/local-files/read?path=...  (raw bytes)
+    if (parsed.pathname === "/api/local-files/read" && req.method === "GET") {
+      const file = resolveLocalPath(parsed.searchParams.get("path"));
+      const stats = fs.statSync(file);
+      if (!stats.isFile()) return localFileJson(res, 400, { ok: false, error: `${file} is not a file.` });
+      if (stats.size > LOCAL_FILE_MAX_BYTES) {
+        return localFileJson(res, 413, { ok: false, error: `${path.basename(file)} is larger than ${Math.round(LOCAL_FILE_MAX_BYTES / (1024 * 1024))} MB.` });
+      }
+      const ext = path.extname(file).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": MIME[ext] || "application/octet-stream",
+        "Content-Length": stats.size,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "attachment",
+        "X-File-Name": encodeURIComponent(path.basename(file)),
+        "X-File-Modified": String(Math.round(stats.mtimeMs)),
+      });
+      const stream = fs.createReadStream(file);
+      stream.on("error", () => res.destroy());
+      stream.pipe(res);
+      return;
+    }
+    // POST /api/local-files/pick  -> native multi-select dialog
+    if (parsed.pathname === "/api/local-files/pick" && req.method === "POST") {
+      const paths = await pickLocalFilesWithDialog();
+      return localFileJson(res, 200, { ok: true, paths, cancelled: paths.length === 0 });
+    }
+    return localFileJson(res, 404, { ok: false, error: "Unknown local file route." });
+  } catch (err) {
+    const status = err.status || (err.code === "ENOENT" ? 404 : err.code === "EACCES" || err.code === "EPERM" ? 403 : 500);
+    const message = err.code === "ENOENT" ? "Nothing was found at that path."
+      : err.code === "EACCES" || err.code === "EPERM" ? "Permission denied. Your system did not allow the app to open that location."
+      : err.message || String(err);
+    return localFileJson(res, status, { ok: false, error: message });
+  }
+}
+
 // ── HTTP Server ───────────────────────────────────────────────────────────────
 const server = http.createServer(async (req, res) => {
+  if (req.url.startsWith("/api/local-files/")) {
+    return handleLocalFileRequest(req, res);
+  }
+
   // CORS preflight
   if (req.method === "OPTIONS") {
     res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Allow-Methods": "GET,POST" });

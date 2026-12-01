@@ -275,7 +275,12 @@ Ensure you have a modern web browser installed. Follow the quick guide below for
 
 <details>
   <summary><strong> Opening the studio from another device on your network</strong></summary>
-  <p>The web interface only accepts connections from the computer it runs on, because it has no login. To reach it from another device on purpose, start it with <code>UAIS_HOST=0.0.0.0</code> (for example <code>UAIS_HOST=0.0.0.0 ./linux.sh</code>, or <code>set UAIS_HOST=0.0.0.0</code> before running <code>windows.bat</code>). Anyone on that network can then use it.</p>
+  <p>The web interface only accepts connections from the computer it runs on, because it has no login. To reach it from another device on purpose, start it with <code>UAIS_HOST=0.0.0.0</code> (for example <code>UAIS_HOST=0.0.0.0 ./linux.sh</code>, or <code>set UAIS_HOST=0.0.0.0</code> before running <code>windows.bat</code>). Anyone on that network can then use it. Browsing this computer's files from chat (the folder button) stays limited to the computer itself, even then.</p>
+</details>
+
+<details>
+  <summary><strong> Attaching files in chat</strong></summary>
+  <p>Chat accepts any file: use the <strong>+</strong> button, drag and drop, paste, or the folder button to browse files on this computer (with a "System dialog…" option for your OS's own picker). Images go to vision models. PDFs, Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, notebooks, ZIP archives and any text or code file are converted to text. Audio and video are transcribed when a speech model is installed. Any other file is described by its type, size and the readable text inside it. One attachment is cut off after 200,000 characters so it fits the model's context.</p>
 </details>
 
 <details>

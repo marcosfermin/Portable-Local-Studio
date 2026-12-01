@@ -23,7 +23,7 @@ import {
   stopSpeech,
   transcribeSpeech,
 } from "../services/api";
-import { createMicRecorder, encodeWavPcm16, resampleLinear } from "../utils/audio";
+import { createMicRecorder, convertAudioFileTo16kWav } from "../utils/audio";
 import "../styles/transcribe.css";
 
 const LANGUAGE_OPTIONS = [
@@ -40,27 +40,6 @@ const LANGUAGE_OPTIONS = [
   { value: "zh", label: "Chinese" },
 ];
 
-// Whisper only needs 16 kHz mono, so any format the browser can decode (MP3, M4A, OGG,
-// WebM, FLAC, MP4, WAV) is converted here before upload. This also shrinks long WAV
-// recordings: an hour of 16 kHz mono PCM is about 115 MB.
-async function convertAudioFileTo16kWav(file) {
-  const encoded = await file.arrayBuffer();
-  // An OfflineAudioContext at 16 kHz makes decodeAudioData resample while decoding.
-  const decoder = new OfflineAudioContext(1, 16000, 16000);
-  let decoded;
-  try {
-    decoded = await decoder.decodeAudioData(encoded);
-  } catch (_) {
-    throw new Error(`Could not decode "${file.name}". Supported formats are the ones your browser can play, such as WAV, MP3, M4A, OGG, WebM and FLAC.`);
-  }
-  const mono = new Float32Array(decoded.length);
-  for (let channel = 0; channel < decoded.numberOfChannels; channel += 1) {
-    const data = decoded.getChannelData(channel);
-    for (let i = 0; i < data.length; i += 1) mono[i] += data[i] / decoded.numberOfChannels;
-  }
-  const samples = decoded.sampleRate === 16000 ? mono : resampleLinear(mono, decoded.sampleRate, 16000);
-  return encodeWavPcm16(samples, 16000);
-}
 
 function downloadBlob(filename, content, type) {
   const blob = content instanceof Blob ? content : new Blob([content], { type });
