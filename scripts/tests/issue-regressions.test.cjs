@@ -118,8 +118,10 @@ test("chat streams preserve fragmented content, reasoning, sources and metadata"
   const sources = [{ title: "Example", url: "https://example.com/" }];
   const usage = { completion_tokens: 1 };
   const timings = { predicted_ms: 10 };
+  const knowledge = { sources: [{ label: "K1", title: "Notes" }], memories: [{ id: "m", text: "Likes tea" }], savedMemory: null };
   const events = [
     `event: web_sources\r\ndata: ${JSON.stringify({ sources })}\r\n\r\n`,
+    `event: knowledge\ndata: ${JSON.stringify(knowledge)}\n\n`,
     `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "Thinking" } }] })}\n\n`,
     `data: ${JSON.stringify({ choices: [{ delta: { content: "Caf\u00e9" }, finish_reason: "stop" }], usage, timings })}\n\n`,
     "data: [DONE]\n\n",
@@ -133,8 +135,10 @@ test("chat streams preserve fragmented content, reasoning, sources and metadata"
   });
   t.mock.method(global, "fetch", async () => new Response(body));
   const updates = [];
-  const result = await streamChatWithLlm([], {}, (...args) => updates.push(args));
-  assert.deepEqual(result, { content: "Caf\u00e9", reasoningContent: "Thinking", webSources: sources, usage, timings, finishReason: "stop" });
+  let seenKnowledge = null;
+  const result = await streamChatWithLlm([], { onKnowledge: (k) => { seenKnowledge = k; } }, (...args) => updates.push(args));
+  assert.deepEqual(result, { content: "Caf\u00e9", reasoningContent: "Thinking", webSources: sources, knowledge, usage, timings, finishReason: "stop" });
+  assert.deepEqual(seenKnowledge, knowledge);
   assert.equal(updates.length, 2);
   assert.equal(body.locked, false);
 });

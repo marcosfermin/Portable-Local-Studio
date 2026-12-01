@@ -7,6 +7,7 @@ import Settings from "./components/Settings";
 import TextChat from "./components/TextChat";
 import SpeechTranscriber from "./components/SpeechTranscriber";
 import TextToSpeech from "./components/TextToSpeech";
+import KnowledgeBase from "./components/KnowledgeBase";
 import { cleanupCandidates, formatBytes, getCleanupCandidates, getDiagnostics, getHardwareSpecs, getHealth, getTelemetry, getBackendOptions, getBackendStatus, listGeneratedOutputs, listLlmConversations, saveLlmConversation, deleteLlmConversation, listSpeechTranscriptions, deleteSpeechTranscription, listTtsOutputs, deleteTtsOutput } from "./services/api";
 import "./App.css";
 
@@ -17,6 +18,7 @@ const ROUTE_TO_TAB = {
   images: "generator",
   transcribe: "speech",
   voice: "tts",
+  knowledge: "knowledge",
   models: "models",
   settings: "settings",
 };
@@ -868,6 +870,14 @@ function App() {
             onDeleteOutput={handleDeleteTtsOutput}
             ttsSettings={ttsSettings}
             setTtsSettings={setTtsSettings}
+          />
+        </div>
+
+        <div style={{ display: activeTab === "knowledge" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+          <KnowledgeBase
+            active={activeTab === "knowledge"}
+            showAlert={showAlert}
+            showConfirm={showConfirm}
           />
         </div>
 

@@ -34,7 +34,7 @@ const fail = (message) => { throw new CliError(message); };
 // ── Argument parsing ─────────────────────────────────────────────────────────
 // Flags: --name value, --name=value, boolean --flag / --no-flag, short -f/-o/-m.
 const SHORT = { f: "file", o: "output", m: "model", s: "system", h: "help", l: "language", v: "voice" };
-const BOOLEAN = new Set(["help", "web", "think", "json", "translate", "play", "no-save", "show-thinking", "raw", "version", "cpu"]);
+const BOOLEAN = new Set(["help", "web", "think", "json", "translate", "play", "no-save", "show-thinking", "raw", "version", "cpu", "no-knowledge"]);
 const REPEATABLE = new Set(["file"]);
 
 function parseArgs(argv) {
@@ -376,6 +376,7 @@ async function streamReply(requestMessages, opts, { showThinking, raw }) {
       temperature: opts.temperature,
       max_tokens: opts.maxTokens,
       useWeb: opts.web === true,
+      useKnowledge: opts.knowledge !== false,
       timeFilter: opts.timeFilter || "any",
     },
   });
@@ -391,6 +392,7 @@ async function streamReply(requestMessages, opts, { showThinking, raw }) {
   let inThinking = false;
   let buffer = "";
   let sources = [];
+  let knowledge = null;
   const decoder = new TextDecoder();
   const write = (s) => process.stdout.write(s);
 
@@ -403,6 +405,7 @@ async function streamReply(requestMessages, opts, { showThinking, raw }) {
     try { parsed = JSON.parse(data); } catch (_) { return false; }
     if (parsed.error) fail(typeof parsed.error === "string" ? parsed.error : parsed.error.message || "The model returned an error.");
     if (eventName === "web_sources") { sources = parsed.sources || []; return false; }
+    if (eventName === "knowledge") { knowledge = parsed; return false; }
     const delta = parsed.choices?.[0]?.delta || parsed.choices?.[0]?.message || {};
     const reasoning = delta.reasoning_content ?? delta.reasoning ?? delta.thinking ?? "";
     const token = delta.content ?? parsed.content ?? "";
@@ -465,6 +468,13 @@ async function streamReply(requestMessages, opts, { showThinking, raw }) {
     out(dim("\nSources:"));
     sources.forEach((s, i) => out(dim(`  [${i + 1}] ${s.title || ""} ${s.url || ""}`)));
   }
+  if (knowledge?.sources?.length) {
+    out(dim(`\nFrom your knowledge${knowledge.memories?.length ? ` (+${knowledge.memories.length} memor${knowledge.memories.length === 1 ? "y" : "ies"})` : ""}:`));
+    knowledge.sources.forEach((s) => out(dim(`  [${s.label}] ${s.title || ""} ${s.url || ""}`)));
+  }
+  if (knowledge?.savedMemory) {
+    out(dim(`${knowledge.savedMemory.duplicate ? "Already remembered" : "Remembered"}: ${knowledge.savedMemory.text}`));
+  }
   return content.replace(/<think>[\s\S]*?<\/think>\s*/g, "").trim();
 }
 
@@ -489,7 +499,8 @@ async function sendChatTurn(history, text, attachments, state) {
   const system = state.system || "You are a helpful local AI assistant.";
   const fitted = await fitMessages([{ role: "system", content: system }, ...history, message], {
     contextSize,
-    reserveTokens: Math.min(maxTokens + (state.web ? 2500 : 0), Math.floor(contextSize / 2)),
+    // Room for the reply, web results and the memories/notes the studio adds
+    reserveTokens: Math.min(maxTokens + (state.web ? 2500 : 0) + (state.knowledge !== false ? Math.min(1200, Math.floor(contextSize * 0.12)) : 0), Math.floor(contextSize / 2)),
     attachmentText: documentContext,
   });
   if (!fitted.fits) fail(`This message is too long for the model's ${contextSize.toLocaleString()}-token context. Shorten it, or reload with a larger context: studio load text <model> --ctx 32768`);
@@ -499,6 +510,7 @@ async function sendChatTurn(history, text, attachments, state) {
     temperature: state.temperature,
     maxTokens: Math.max(64, Math.min(maxTokens, contextSize - fitted.estimatedTokens - 64)),
     web: state.web,
+    knowledge: state.knowledge,
   }, { showThinking: state.showThinking, raw: state.raw });
   history.push(message, { role: "assistant", content: reply });
   return reply;
@@ -520,6 +532,7 @@ async function cmdChat(positional, flags) {
     temperature: num(flags.temperature ?? flags.temp, "temperature"),
     maxTokens: num(flags["max-tokens"], "max-tokens"),
     web: flags.web === true,
+    knowledge: flags["no-knowledge"] !== true,
     showThinking: flags["show-thinking"] === true,
     raw: flags.raw === true,
   };
@@ -554,6 +567,8 @@ const CHAT_HELP = `
   /attach <path> [path…]  attach files (any type) to your next message
   /files                  list pending attachments     /detach  remove them
   /web on|off             toggle web search            /think   show/hide reasoning
+  /memory on|off          use memories and the knowledge base (on by default)
+  /remember <fact>        save a memory                /learn <url|file>  add to the knowledge base
   /system <prompt>        set the system prompt        /clear   start a new conversation
   /model [name]           show or switch the text model
   /save <file>            save the conversation as Markdown
@@ -604,6 +619,15 @@ async function interactiveChat(history, attachments, state, supportsVision) {
         } else if (cmd === "files") out(attachments.length ? attachments.map((a) => `  ${describeAttachment(a)}`).join("\n") : "No pending attachments.");
         else if (cmd === "detach") { attachments.length = 0; out("Attachments removed."); }
         else if (cmd === "web") { state.web = arg ? /^(on|true|1|yes)$/i.test(arg) : !state.web; out(`Web search ${state.web ? "on" : "off"}.`); }
+        else if (cmd === "memory" || cmd === "knowledge") { state.knowledge = arg ? /^(on|true|1|yes)$/i.test(arg) : state.knowledge === false; out(`Memory and knowledge ${state.knowledge ? "on" : "off"}.`); }
+        else if (cmd === "remember") {
+          if (!arg) { out("Usage: /remember <fact>"); continue; }
+          const { memory, duplicate } = await request("/api/knowledge/memory", { method: "POST", body: { text: arg } });
+          out(`${duplicate ? "Already remembered" : "Remembered"}: ${memory.text}`);
+        } else if (cmd === "learn") {
+          if (!arg) { out("Usage: /learn <url|file> […]"); continue; }
+          for (const item of splitPaths(arg)) await learnOne(item, {});
+        }
         else if (cmd === "think") { state.showThinking = !state.showThinking; out(`Reasoning ${state.showThinking ? "shown" : "hidden"}.`); }
         else if (cmd === "system") { state.system = arg || undefined; out(arg ? "System prompt set." : "System prompt reset."); }
         else if (cmd === "clear") { history.length = 0; out("New conversation."); }
@@ -896,6 +920,161 @@ async function cmdExtract(positional, flags) {
   }
 }
 
+// ── Knowledge: memory, learning and research ────────────────────────────────
+const KIND_LABELS = { web: "web search", url: "page", file: "file", note: "note", research: "research", chat: "chat" };
+const shortDate = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
+
+async function learnOne(item, flags) {
+  if (/^https?:\/\//i.test(item) || /^www\./i.test(item)) {
+    const url = /^www\./i.test(item) ? `https://${item}` : item;
+    info(`Learning ${url}…`);
+    const { document: doc, replaced } = await request("/api/knowledge/learn", { method: "POST", body: { url, title: flags.title } });
+    out(`${green(replaced ? "Updated" : "Learned")} ${doc.title} ${dim(`(${doc.chars.toLocaleString()} chars · ${doc.id})`)}`);
+    return;
+  }
+  const att = await ingestForChat(item, false);
+  if (att.type !== "document" || ["binary", "image-info", "media"].includes(att.kind) || !att.content.trim()) {
+    fail(`${att.name} has no text to learn from.`);
+  }
+  const { document: doc, replaced } = await request("/api/knowledge/learn", {
+    method: "POST",
+    body: { title: flags.title || att.name, text: att.content, kind: "file", source: att.kind },
+  });
+  out(`${green(replaced ? "Updated" : "Learned")} ${doc.title} ${dim(`(${att.kind}, ${doc.chars.toLocaleString()} chars · ${doc.id})`)}`);
+}
+
+async function cmdLearn(positional, flags) {
+  const piped = await readStdin();
+  if (!positional.length && !piped.trim()) fail("Usage: studio learn <url|file>… [--title name]   (or pipe text in)");
+  if (piped.trim()) {
+    const { document: doc } = await request("/api/knowledge/learn", { method: "POST", body: { title: flags.title || "", text: piped, kind: "note", source: "stdin" } });
+    out(`${green("Learned")} ${doc.title} ${dim(`(${doc.chars.toLocaleString()} chars · ${doc.id})`)}`);
+  }
+  let failed = 0;
+  for (const item of positional) {
+    try {
+      await learnOne(item, positional.length === 1 ? flags : {});
+    } catch (err) {
+      failed += 1;
+      process.stderr.write(red(`${item}: ${err.message || err}`) + "\n");
+    }
+  }
+  if (failed) process.exitCode = 1;
+}
+
+async function cmdRemember(positional) {
+  const text = positional.join(" ").trim() || (await readStdin()).trim();
+  if (!text) fail('Usage: studio remember "fact to remember"');
+  const { memory, duplicate } = await request("/api/knowledge/memory", { method: "POST", body: { text } });
+  out(`${duplicate ? "Already remembered" : green("Remembered")}: ${memory.text} ${dim(`(${memory.id})`)}`);
+}
+
+async function cmdForget(positional) {
+  if (!positional.length) fail("Usage: studio forget <id>…   (ids are shown by `studio knowledge` and `studio memories`)");
+  const { removed } = await request("/api/knowledge/delete", { method: "POST", body: { ids: positional } });
+  out(`Forgot ${removed} item${removed === 1 ? "" : "s"}.`);
+}
+
+async function cmdMemories(flags) {
+  const data = await request("/api/knowledge");
+  if (flags.json) { out(JSON.stringify(data.memories, null, 2)); return; }
+  if (!data.memories.length) { out('No memories yet. Add one with: studio remember "…"'); return; }
+  for (const m of data.memories) out(`${m.text} ${dim(`· ${shortDate(m.createdAt)} · ${m.id}`)}`);
+}
+
+async function cmdKnowledge(positional, flags) {
+  const [sub = "list", ...rest] = positional;
+  if (sub === "search") {
+    const query = rest.join(" ").trim();
+    if (!query) fail("Usage: studio knowledge search <question>");
+    const { results, memories } = await request("/api/knowledge/search", { method: "POST", body: { query, limit: num(flags.limit, "limit") || 8 } });
+    if (flags.json) { out(JSON.stringify({ results, memories }, null, 2)); return; }
+    if (!results.length && !memories.length) { out("Nothing in the knowledge base matches."); return; }
+    for (const m of memories) out(`${cyan("memory")} ${m.text}`);
+    for (const r of results) {
+      out(`${bold(r.title)} ${dim(`· ${KIND_LABELS[r.kind] || r.kind}${r.url ? ` · ${r.url}` : ""} · ${r.docId}`)}`);
+      out(`  ${r.text.replace(/\s+/g, " ").slice(0, 300)}${r.text.length > 300 ? "…" : ""}`);
+    }
+    return;
+  }
+  if (sub === "show") {
+    if (!rest[0]) fail("Usage: studio knowledge show <id>");
+    const { document: doc } = await request(`/api/knowledge/doc?${new URLSearchParams({ id: rest[0] })}`);
+    if (flags.json) { out(JSON.stringify(doc, null, 2)); return; }
+    out(bold(doc.title));
+    out(dim(`${KIND_LABELS[doc.kind] || doc.kind}${doc.url ? ` · ${doc.url}` : ""} · ${shortDate(doc.updatedAt)}`));
+    out("");
+    out(doc.text);
+    return;
+  }
+  if (sub === "settings") {
+    const patch = {};
+    if (flags["learn-web"] !== undefined) patch.autoLearnWeb = !/^(0|false|no|off)$/i.test(flags["learn-web"]);
+    if (flags["auto-remember"] !== undefined) patch.autoRemember = !/^(0|false|no|off)$/i.test(flags["auto-remember"]);
+    const settings = Object.keys(patch).length
+      ? (await request("/api/knowledge/settings", { method: "POST", body: patch })).settings
+      : (await request("/api/knowledge")).settings;
+    out(`Keep pages from web searches: ${settings.autoLearnWeb ? "on" : "off"}   (--learn-web on|off)`);
+    out(`Remember "remember that…" in chat: ${settings.autoRemember ? "on" : "off"}   (--auto-remember on|off)`);
+    return;
+  }
+  if (sub !== "list") fail(`Unknown subcommand "${sub}". Use: studio knowledge [list|search|show|settings]`);
+  const data = await request("/api/knowledge");
+  if (flags.json) { out(JSON.stringify(data, null, 2)); return; }
+  const { stats } = data;
+  out(bold(`${stats.documents} learned item${stats.documents === 1 ? "" : "s"}, ${stats.memories} memor${stats.memories === 1 ? "y" : "ies"}`) + dim(` · ${data.path}`));
+  for (const doc of data.documents) {
+    out(`${doc.title} ${dim(`· ${KIND_LABELS[doc.kind] || doc.kind}${doc.url ? ` · ${doc.url}` : ""} · ${doc.chars.toLocaleString()} chars · ${shortDate(doc.updatedAt)} · ${doc.id}`)}`);
+  }
+  if (data.memories.length) out(dim(`\nMemories: run \`studio memories\``));
+}
+
+async function cmdResearch(positional, flags) {
+  const topic = positional.join(" ").trim();
+  if (!topic) fail('Usage: studio research "topic" [--pages 6]');
+  await ensureTextModel(flags);
+  const { job: started } = await request("/api/knowledge/research", { method: "POST", body: { topic, maxPages: num(flags.pages, "pages") || 6 } });
+  info(`Researching "${started.topic}" (up to ${started.maxPages} pages). Ctrl-C stops and keeps what was learned.`);
+  let stopping = false;
+  const onSigint = () => {
+    if (stopping) process.exit(130);
+    stopping = true;
+    info("Stopping after the current step… (Ctrl-C again to quit now)");
+    request(`/api/knowledge/research/${started.id}/cancel`, { method: "POST", body: {} }).catch(() => {});
+  };
+  process.on("SIGINT", onSigint);
+  let shown = 0;
+  let job = started;
+  try {
+    for (;;) {
+      job = (await request(`/api/knowledge/research/${started.id}`)).job;
+      // The server keeps the last 60 log lines; print only new ones.
+      const log = job.log || [];
+      const total = job.logTotal ?? null;
+      for (const entry of log.slice(Math.max(0, log.length - Math.max(0, (total ?? log.length) - shown)))) {
+        if (!flags.json) info(`  ${entry.message}`);
+      }
+      shown = total ?? log.length;
+      if (job.status !== "running") break;
+      await sleep(1500);
+    }
+  } finally {
+    process.removeListener("SIGINT", onSigint);
+  }
+  if (flags.json) { out(JSON.stringify(job, null, 2)); return; }
+  if (job.status === "error") fail(job.error || "The research failed.");
+  if (job.summary) { out(""); out(job.summary); }
+  if (job.sources?.length) {
+    out(dim("\nSources (saved to your knowledge base):"));
+    job.sources.forEach((s) => out(dim(`  [${s.index}] ${s.title} ${s.url}`)));
+  }
+  if (flags.output && job.resultDocId) {
+    const { document: doc } = await request(`/api/knowledge/doc?${new URLSearchParams({ id: job.resultDocId })}`);
+    fs.writeFileSync(flags.output, doc.text + "\n");
+    info(`Saved the overview to ${flags.output}`);
+  }
+}
+
 // ── Help ─────────────────────────────────────────────────────────────────────
 const HELP = `${"Portable AI Studio CLI"} ${VERSION}
 
@@ -913,6 +1092,7 @@ Chat
                             images (vision models), audio/video (transcribed)…
       -m, --model <name>    load this text model first (name or unique part of it)
       -s, --system <text>   system prompt        --web          use web search
+      --no-knowledge        answer without your memories and knowledge base
       --temperature <n>     sampling temperature --max-tokens <n>
       --show-thinking       print model reasoning
       --raw                 print the reply exactly as streamed
@@ -937,6 +1117,20 @@ Models
   studio load <text|image|speech|tts> <name>  --ctx <tokens> --gpu-layers <n> --think (text)
   studio unload <text|image|speech|tts|all>
   studio download <text|image|speech|tts> <url-or-id> [--filename name] [--mmproj url]
+
+Memory and learning (stored on this computer; chats use it automatically)
+  studio research "topic" [--pages 6]         search the web, read pages, take notes and
+                                              write an overview into the knowledge base
+      -o, --output <file>   also save the overview   --json   print the job as JSON
+  studio learn <url|file>… [--title name]     learn web pages, PDFs, documents or files
+  cat notes.txt | studio learn --title Notes  learn piped text
+  studio remember "fact"                      save a memory (chat also saves "remember that…")
+  studio memories [--json]                    list memories
+  studio knowledge [--json]                   list everything learned
+  studio knowledge search <question>          see what the chat would find
+  studio knowledge show <id>                  print a learned item
+  studio knowledge settings [--learn-web on|off] [--auto-remember on|off]
+  studio forget <id>…                         delete memories or learned items
 
 Files
   studio extract <file>…                      show the text a file turns into
@@ -963,6 +1157,12 @@ async function main(argv) {
     case "unload": return unloadModel(positional[0] || "all");
     case "download": return cmdDownload(positional, flags);
     case "extract": return cmdExtract(positional, flags);
+    case "learn": return cmdLearn(positional, flags);
+    case "remember": return cmdRemember(positional);
+    case "forget": return cmdForget(positional);
+    case "memories": return cmdMemories(flags);
+    case "knowledge": case "kb": return cmdKnowledge(positional, flags);
+    case "research": return cmdResearch(positional, flags);
     default: fail(`Unknown command "${command}". Run \`studio help\`.`);
   }
 }

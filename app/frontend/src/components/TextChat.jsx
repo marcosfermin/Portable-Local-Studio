@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { LoaderCircle, Trash2, Square, X, ChevronDown, Globe2, Plus, PenLine, Lightbulb, Zap, FileText, ArrowUp, Brain, Mic, AudioLines, Image as ImageIcon, PanelLeft, FolderOpen } from "lucide-react";
+import { LoaderCircle, Trash2, Square, X, ChevronDown, Globe2, Plus, PenLine, Lightbulb, Zap, FileText, ArrowUp, Brain, Mic, AudioLines, Image as ImageIcon, PanelLeft, FolderOpen, Library, BookmarkCheck } from "lucide-react";
 import {
   getBackendStatus,
   stopServer,
@@ -147,6 +147,14 @@ function TextChat({
   const [input, setInput] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const [useWebSearch, setUseWebSearch] = useState(false);
+  // Memory and the knowledge base are on unless turned off (remembered between visits).
+  const [useKnowledge, setUseKnowledge] = useState(() => {
+    try { return localStorage.getItem("studio.useKnowledge") !== "off"; } catch (_) { return true; }
+  });
+  const toggleKnowledge = () => setUseKnowledge((value) => {
+    try { localStorage.setItem("studio.useKnowledge", value ? "off" : "on"); } catch (_) {}
+    return !value;
+  });
   const [webTimeFilter, setWebTimeFilter] = useState("any");
   const [loadingModel, setLoadingModel] = useState(null);
   const [tokenUsage, setTokenUsage] = useState({
@@ -671,12 +679,14 @@ function TextChat({
         ? (thinkingEnabled ? Math.max(manualMaxTokens, 1024) : manualMaxTokens)
         : (thinkingEnabled ? 1536 : 768);
       const webReserve = useWebSearch ? 2500 : 0;
+      // The server adds remembered facts and relevant notes into whatever room is left.
+      const knowledgeReserve = useKnowledge ? Math.min(1200, Math.floor(contextSize * 0.12)) : 0;
       const fitted = fitMessagesToContext([
         ...(combinedSystemPrompt ? [{ role: "system", content: combinedSystemPrompt }] : []),
         ...requestConversationMessages,
       ], {
         contextSize,
-        reserveTokens: Math.min(replyReserve + webReserve, Math.floor(contextSize / 2)),
+        reserveTokens: Math.min(replyReserve + webReserve + knowledgeReserve, Math.floor(contextSize / 2)),
         attachmentText: documentContext,
       });
       const requestMessages = fitted.messages;
@@ -716,6 +726,7 @@ function TextChat({
         seed: textSettings?.seed,
         enableThinking: thinkingEnabled,
         useWeb: useWebSearch,
+        useKnowledge,
         timeFilter: webTimeFilter,
         signal: controller.signal,
       }, (_token, fullText, _reasoningToken, fullReasoning) => {
@@ -817,6 +828,9 @@ function TextChat({
         thinkingDuration: finalThinkingDuration,
         generationStats,
         webSources: response.webSources || [],
+        knowledgeSources: response.knowledge?.sources || [],
+        memoriesUsed: response.knowledge?.memories?.length || 0,
+        savedMemory: response.knowledge?.savedMemory || null,
       }];
       setMessages(finalMessages);
       saveConversationState(convId, finalMessages, selectedModel);
@@ -984,6 +998,19 @@ function TextChat({
             >
               <Globe2 size={15} />
               <span>Web</span>
+            </button>
+            <button
+              type="button"
+              className={`chat-composer-chip ${useKnowledge ? "active" : ""}`}
+              onClick={toggleKnowledge}
+              disabled={isBusy}
+              aria-pressed={useKnowledge}
+              title={useKnowledge
+                ? "Using your memories and knowledge base (click to answer without them)"
+                : "Not using memories or the knowledge base (click to turn on)"}
+            >
+              <Library size={15} />
+              <span>Memory</span>
             </button>
             {status.ready && supportsThinking && (
               <button
@@ -1218,6 +1245,25 @@ function TextChat({
                           </div>
                         )}
 
+                        {message.role === "assistant" && message.savedMemory && (
+                          <div className="chat-memory-saved" role="status">
+                            <BookmarkCheck size={13} aria-hidden="true" />
+                            <span>{message.savedMemory.duplicate ? "Already remembered" : "Remembered"}: {message.savedMemory.text}</span>
+                          </div>
+                        )}
+                        {message.role === "assistant" && Array.isArray(message.knowledgeSources) && message.knowledgeSources.length > 0 && (
+                          <div className="chat-sources chat-knowledge-sources">
+                            <div className="chat-sources-title">
+                              <Library size={13} aria-hidden="true" />
+                              <span>From your knowledge{message.memoriesUsed ? ` · ${message.memoriesUsed} memor${message.memoriesUsed === 1 ? "y" : "ies"}` : ""}</span>
+                            </div>
+                            {message.knowledgeSources.map((source) => (source.url ? (
+                              <a key={source.label} href={source.url} target="_blank" rel="noreferrer">[{source.label}] {source.title}</a>
+                            ) : (
+                              <span key={source.label} className="chat-knowledge-source">[{source.label}] {source.title}</span>
+                            )))}
+                          </div>
+                        )}
                         {message.role === "assistant" && message.generationStats && !message.error && (
                           <>
                             {message.generationStats.truncated && (

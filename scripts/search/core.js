@@ -79,7 +79,8 @@ async function comprehensiveWebSearch(query, options = {}) {
     sources,
     cached: false,
   };
-  writeCache(cacheDir, cacheKey, payload);
+  // An empty result is usually a temporary failure (rate limiting, network); don't keep it.
+  if (sources.length) writeCache(cacheDir, cacheKey, payload);
   return payload;
 }
 

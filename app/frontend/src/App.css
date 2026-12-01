@@ -766,6 +766,23 @@ body {
   text-decoration: underline;
 }
 
+.chat-knowledge-source {
+  color: var(--md-sys-color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.chat-memory-saved {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--sidebar-active, var(--md-sys-color-surface-variant));
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.8rem;
+}
+
 .chat-generation-warning {
   padding: 7px 10px;
   border-radius: var(--md-shape-corner-small);

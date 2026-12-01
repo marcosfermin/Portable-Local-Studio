@@ -154,6 +154,77 @@ async function fetchPageContent(rawUrl, options = {}, redirects = 0) {
   });
 }
 
+// Downloads any public URL (HTML, text, PDF, Office files…) as bytes, with the same
+// private-network protection as fetchPageContent. Used to learn documents from the web.
+async function fetchResource(rawUrl, options = {}, redirects = 0) {
+  await assertPublicUrl(rawUrl);
+  const timeoutMs = Math.max(3000, Math.min(60000, Number(options.timeoutMs) || 30000));
+  const maxBytes = Math.max(64 * 1024, Math.min(50 * 1024 * 1024, Number(options.maxBytes) || 25 * 1024 * 1024));
+  const parsed = new URL(rawUrl);
+  const transport = parsed.protocol === "https:" ? https : http;
+
+  return new Promise((resolve, reject) => {
+    const req = transport.get(parsed, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9,*/*;q=0.5",
+        "Accept-Encoding": "gzip, deflate, br",
+      },
+      timeout: timeoutMs,
+    }, async (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
+        res.resume();
+        try {
+          resolve(await fetchResource(new URL(res.headers.location, parsed).toString(), options, redirects + 1));
+        } catch (err) {
+          reject(err);
+        }
+        return;
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        reject(new Error(`The page returned HTTP ${res.statusCode || "unknown"}.`));
+        return;
+      }
+      const declared = Number(res.headers["content-length"]);
+      if (declared > maxBytes) {
+        res.resume();
+        reject(new Error(`The file is too large to learn (${Math.round(declared / 1048576)} MB).`));
+        return;
+      }
+      const chunks = [];
+      let bytes = 0;
+      res.on("data", (chunk) => {
+        bytes += chunk.length;
+        if (bytes > maxBytes) {
+          req.destroy(new Error("The file is too large to learn."));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        try {
+          let buffer = Buffer.concat(chunks);
+          const encoding = String(res.headers["content-encoding"] || "").toLowerCase();
+          if (encoding.includes("gzip")) buffer = zlib.gunzipSync(buffer);
+          else if (encoding.includes("br")) buffer = zlib.brotliDecompressSync(buffer);
+          else if (encoding.includes("deflate")) buffer = zlib.inflateSync(buffer);
+          const disposition = String(res.headers["content-disposition"] || "");
+          const filename = (disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i)?.[1] || decodeURIComponent(parsed.pathname.split("/").pop() || "") || "download").trim();
+          resolve({ buffer, contentType: String(res.headers["content-type"] || "").toLowerCase(), url: parsed.toString(), filename });
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    req.on("timeout", () => req.destroy(new Error("The download timed out.")));
+    req.on("error", reject);
+  });
+}
+
 module.exports = {
   fetchPageContent,
+  fetchResource,
+  stripHtml,
+  assertPublicUrl,
 };

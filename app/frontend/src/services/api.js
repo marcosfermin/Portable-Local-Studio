@@ -460,6 +460,7 @@ export async function chatWithLlm(messages, options = {}) {
       seed: options.seed,
       stop: options.stop,
       useWeb: options.useWeb === true,
+      useKnowledge: options.useKnowledge !== false,
       timeFilter: options.timeFilter || "any",
     }),
   });
@@ -468,7 +469,8 @@ export async function chatWithLlm(messages, options = {}) {
   if (!content) throw new Error("The text model returned an empty response.");
   return {
     content,
-    usage: data?.usage || null
+    usage: data?.usage || null,
+    knowledge: data?.knowledge || null,
   };
 }
 
@@ -491,6 +493,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       seed: options.seed,
       stop: options.stop,
       useWeb: options.useWeb === true,
+      useKnowledge: options.useKnowledge !== false,
       timeFilter: options.timeFilter || "any",
     }),
   };
@@ -514,6 +517,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
   let timings = null;
   let finishReason = null;
   let webSources = [];
+  let knowledge = null;
 
   const normalizeTextDelta = (value) => {
     if (typeof value === "string") return value;
@@ -558,6 +562,11 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     }
     if (eventName === "web_sources") {
       webSources = parsed.sources || [];
+      return false;
+    }
+    if (eventName === "knowledge") {
+      knowledge = parsed;
+      options.onKnowledge?.(parsed);
       return false;
     }
     const choice = parsed.choices?.[0];
@@ -606,7 +615,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
 
     if (!finished && buffer.trim()) consumeEvent(buffer);
     if (!content && !reasoningContent) throw new Error("The text model returned an empty streamed response.");
-    return { content, reasoningContent, usage, timings, finishReason, webSources };
+    return { content, reasoningContent, usage, timings, finishReason, webSources, knowledge };
   } finally {
     reader.releaseLock();
   }
@@ -1385,3 +1394,26 @@ export async function getGenerationProgress() {
   }
 }
 
+
+// ── Knowledge base: memory, learned pages and files, research ──────────────────
+async function knowledgeRequest(path, body, fallback) {
+  const res = await fetch(path, body === undefined ? undefined : {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return await readJsonResponse(res, fallback || "The local server returned an invalid knowledge response.");
+}
+
+export const getKnowledge = () => knowledgeRequest("/api/knowledge");
+export const getKnowledgeDocument = (id) => knowledgeRequest(`/api/knowledge/doc?${new URLSearchParams({ id })}`);
+export const searchKnowledge = (query, limit = 8) => knowledgeRequest("/api/knowledge/search", { query, limit });
+export const learnUrl = (url) => knowledgeRequest("/api/knowledge/learn", { url });
+export const learnText = ({ title, text, kind = "note", url = "", source = "" }) =>
+  knowledgeRequest("/api/knowledge/learn", { title, text, kind, url, source });
+export const addMemory = (text) => knowledgeRequest("/api/knowledge/memory", { text });
+export const deleteKnowledge = (ids) => knowledgeRequest("/api/knowledge/delete", { ids: Array.isArray(ids) ? ids : [ids] });
+export const updateKnowledgeSettings = (patch) => knowledgeRequest("/api/knowledge/settings", patch);
+export const startResearch = (topic, maxPages = 6) => knowledgeRequest("/api/knowledge/research", { topic, maxPages });
+export const getResearchJob = (id) => knowledgeRequest(`/api/knowledge/research/${encodeURIComponent(id)}`);
+export const cancelResearch = (id) => knowledgeRequest(`/api/knowledge/research/${encodeURIComponent(id)}/cancel`, {});

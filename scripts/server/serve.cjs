@@ -11,6 +11,12 @@ const os       = require("os");
 const path     = require("path");
 const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
+const { webSearch } = require("../search/providers");
+const { fetchPageContent } = require("../search/content");
+const { KnowledgeStore, formatKnowledgeContext, extractRememberRequest } = require("../knowledge/store.cjs");
+const { ResearchManager, stripThinking } = require("../knowledge/research.cjs");
+const { learnableFromUrl } = require("../knowledge/learn-url.cjs");
+const { skipsWebSearch } = require("../search/needs-search");
 const { detectModelKindCached } = require("./model-kind.cjs");
 
 // HTTP keep-alive agent for llama-server (eliminates TCP handshake per request)
@@ -6335,10 +6341,264 @@ async function handleLocalFileRequest(req, res) {
   }
 }
 
+// ── Knowledge base: memory, learned pages/files and research ────────────────────
+// Everything learned stays in app/knowledge on this computer. Like local files, these routes
+// (and the knowledge added to chats) are only served to the app itself, never cross-origin.
+const KNOWLEDGE_DIR = process.env.STUDIO_KNOWLEDGE_DIR || path.join(ROOT, "app", "knowledge");
+let knowledgeStore = null;
+let researchManager = null;
+
+function getKnowledgeStore() {
+  if (!knowledgeStore) knowledgeStore = new KnowledgeStore(KNOWLEDGE_DIR);
+  return knowledgeStore;
+}
+
+function contentToText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((part) => (typeof part === "string" ? part : part?.text || "")).join("\n");
+  return content?.text || "";
+}
+
+async function completeWithLoadedModel(messages, { maxTokens = 512, temperature = 0.3 } = {}) {
+  if (!llmReady) throw new Error("The text model was unloaded.");
+  const result = await requestJson(`http://127.0.0.1:${PORT_LLM}/v1/chat/completions`, {
+    model: llmSettings.model || "local-model",
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+    chat_template_kwargs: { enable_thinking: false },
+  }, 300000);
+  const message = result?.choices?.[0]?.message || {};
+  return stripThinking(contentToText(message.content) || "");
+}
+
+function getResearchManager() {
+  if (!researchManager) {
+    researchManager = new ResearchManager({
+      store: getKnowledgeStore(),
+      complete: completeWithLoadedModel,
+      search: (query, options = {}) => webSearch(query, { limit: options.limit || 6 }),
+      fetchPage: (url) => fetchPageContent(url, { maxBytes: 2 * 1024 * 1024, timeoutMs: 15000 }),
+      contextSize: () => Number(llmSettings.contextSize) || 4096,
+      isModelReady: () => llmReady,
+    });
+  }
+  return researchManager;
+}
+
+// The question part of a chat message, without attached file contents.
+function questionText(content) {
+  const text = contentToText(content);
+  const cut = text.search(/\n?\[Attached File: /);
+  return (cut >= 0 ? text.slice(0, cut) : text).trim().slice(0, 2000);
+}
+
+function estimateMessageTokens(messages) {
+  let chars = 0;
+  let images = 0;
+  for (const message of messages) {
+    if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part?.type === "image_url") images += 1;
+        else chars += String(part?.text || "").length;
+      }
+    } else {
+      chars += String(message.content || "").length;
+    }
+    chars += 12;
+  }
+  return Math.ceil(chars / 3) + images * 1024;
+}
+
+// Adds remembered facts and relevant knowledge to the conversation, within the room the
+// model's context has left after the messages and the reply.
+function applyKnowledgeToMessages(messages, rawMessages, body, req, excludeUrls = [], allowSave = true) {
+  const none = { messages, sources: [], memories: [], savedMemory: null };
+  if (body.useKnowledge === false || body.use_knowledge === false) return none;
+  if (!isTrustedLocalFileRequest(req)) return none;
+  let store;
+  try {
+    store = getKnowledgeStore();
+  } catch (err) {
+    console.warn("  [knowledge] Unavailable:", err.message || err);
+    return none;
+  }
+  let lastUser = null;
+  for (let i = rawMessages.length - 1; i >= 0; i -= 1) {
+    if (rawMessages[i]?.role === "user") { lastUser = rawMessages[i]; break; }
+  }
+  const question = lastUser ? questionText(lastUser.content) : "";
+  let savedMemory = null;
+  if (allowSave && question && store.getSettings().autoRemember) {
+    const fact = extractRememberRequest(question);
+    if (fact) {
+      try {
+        const { memory, duplicate } = store.addMemory(fact, "chat");
+        savedMemory = { ...memory, duplicate };
+        console.log(`  [knowledge] Remembered: ${fact}`);
+      } catch (_) {}
+    }
+  }
+  if (!question && !store.memories.length) return { ...none, savedMemory };
+
+  const contextSize = Number(llmSettings.contextSize) || 4096;
+  const reply = Math.max(256, Math.min(4096, Number(body.max_tokens) || Number(body.maxTokens) || 1024));
+  const available = contextSize - estimateMessageTokens(messages) - reply - 256;
+  const maxChars = Math.min(8000, Math.floor(contextSize * 0.25 * 3), available * 3);
+  if (maxChars < 400) return { ...none, savedMemory };
+
+  const excluded = new Set(excludeUrls.filter(Boolean));
+  // A "remember that…" message is an instruction, not a question to look up.
+  const isRememberRequest = Boolean(question && extractRememberRequest(question));
+  const results = question && !isRememberRequest ? store.search(question, { limit: 5 }).filter((r) => !r.url || !excluded.has(r.url)) : [];
+  const memories = store.relevantMemories(question);
+  const context = formatKnowledgeContext({ memories, results }, maxChars);
+  if (!context.text) return { ...none, savedMemory };
+
+  const next = [...messages];
+  if (next[0]?.role === "system" && typeof next[0].content === "string") {
+    next[0] = { ...next[0], content: `${next[0].content}\n\n${context.text}` };
+  } else {
+    next.unshift({ role: "system", content: context.text });
+  }
+  return {
+    messages: next,
+    sources: context.sources,
+    memories: context.memories.map((m) => ({ id: m.id, text: m.text })),
+    savedMemory,
+  };
+}
+
+// Keeps fetched web-search pages so later chats can use them without searching again.
+function learnFromWebSources(sources, query, req) {
+  if (!sources?.length || !isTrustedLocalFileRequest(req)) return 0;
+  try {
+    const store = getKnowledgeStore();
+    if (!store.getSettings().autoLearnWeb) return 0;
+    let learned = 0;
+    for (const source of sources) {
+      if (!source?.fetched || String(source.content || "").length < 200) continue;
+      store.addDocument({ kind: "web", title: source.title, url: source.url, text: source.content.replace(/\n\.\.\.\[truncated\]$/, ""), source: "web-search", query });
+      learned += 1;
+    }
+    if (learned) console.log(`  [knowledge] Learned ${learned} page${learned === 1 ? "" : "s"} from the web search.`);
+    return learned;
+  } catch (err) {
+    console.warn("  [knowledge] Couldn't save web results:", err.message || err);
+    return 0;
+  }
+}
+
+function knowledgeOverview() {
+  const store = getKnowledgeStore();
+  return {
+    ok: true,
+    path: KNOWLEDGE_DIR,
+    stats: store.stats(),
+    settings: store.getSettings(),
+    documents: store.listDocuments(),
+    memories: store.listMemories(),
+    research: getResearchManager().list(),
+  };
+}
+
+async function handleKnowledgeRequest(req, res) {
+  if (!isTrustedLocalFileRequest(req)) {
+    return localFileJson(res, 403, { ok: false, error: "The knowledge base is only available from the app on this computer." });
+  }
+  const parsed = new URL(req.url, "http://localhost");
+  const route = parsed.pathname.replace(/\/+$/, "");
+  const readBodySafe = async () => {
+    try {
+      return await readBody(req);
+    } catch (err) {
+      localFileJson(res, 400, { ok: false, error: err.message });
+      return null;
+    }
+  };
+  try {
+    const store = getKnowledgeStore();
+    if (route === "/api/knowledge" && req.method === "GET") {
+      return localFileJson(res, 200, knowledgeOverview());
+    }
+    if (route === "/api/knowledge/doc" && req.method === "GET") {
+      const doc = store.getDocument(parsed.searchParams.get("id"));
+      return doc ? localFileJson(res, 200, { ok: true, document: doc }) : localFileJson(res, 404, { ok: false, error: "Not found." });
+    }
+    if (route === "/api/knowledge/search" && req.method === "POST") {
+      const body = await readBodySafe(); if (!body) return;
+      const query = String(body.query || "");
+      return localFileJson(res, 200, {
+        ok: true,
+        results: store.search(query, { limit: Math.max(1, Math.min(20, Number(body.limit) || 8)), minScore: 0.5 }),
+        memories: query ? store.relevantMemories(query, { limit: 8, alwaysIncludeUpTo: 0 }) : [],
+      });
+    }
+    if (route === "/api/knowledge/learn" && req.method === "POST") {
+      const body = await readBodySafe(); if (!body) return;
+      if (body.url && !body.text) {
+        const page = await learnableFromUrl(body.url);
+        const { doc, replaced } = store.addDocument({ kind: "url", title: body.title || page.title, url: page.url, text: page.text, source: page.format });
+        return localFileJson(res, 200, { ok: true, document: doc, replaced });
+      }
+      const { doc, replaced } = store.addDocument({
+        kind: ["file", "note", "chat"].includes(body.kind) ? body.kind : "note",
+        title: body.title,
+        url: body.url,
+        text: body.text,
+        source: body.source || "",
+      });
+      return localFileJson(res, 200, { ok: true, document: doc, replaced });
+    }
+    if (route === "/api/knowledge/memory" && req.method === "POST") {
+      const body = await readBodySafe(); if (!body) return;
+      const { memory, duplicate } = store.addMemory(body.text, body.source || "manual");
+      return localFileJson(res, 200, { ok: true, memory, duplicate });
+    }
+    if (route === "/api/knowledge/delete" && req.method === "POST") {
+      const body = await readBodySafe(); if (!body) return;
+      const ids = Array.isArray(body.ids) ? body.ids : [body.id];
+      const removed = ids.filter((id) => id && store.remove(id)).length;
+      return localFileJson(res, removed ? 200 : 404, removed ? { ok: true, removed } : { ok: false, error: "Nothing with that id was found." });
+    }
+    if (route === "/api/knowledge/settings" && req.method === "POST") {
+      const body = await readBodySafe(); if (!body) return;
+      return localFileJson(res, 200, { ok: true, settings: store.updateSettings(body) });
+    }
+    if (route === "/api/knowledge/research" && req.method === "GET") {
+      return localFileJson(res, 200, { ok: true, jobs: getResearchManager().list() });
+    }
+    if (route === "/api/knowledge/research" && req.method === "POST") {
+      const body = await readBodySafe(); if (!body) return;
+      const job = getResearchManager().start({ topic: body.topic, maxPages: body.maxPages });
+      console.log(`  [knowledge] Research started: ${job.topic}`);
+      return localFileJson(res, 202, { ok: true, job });
+    }
+    const jobMatch = route.match(/^\/api\/knowledge\/research\/([\w-]+)(\/cancel)?$/);
+    if (jobMatch && req.method === (jobMatch[2] ? "POST" : "GET")) {
+      const manager = getResearchManager();
+      if (jobMatch[2]) {
+        return manager.cancel(jobMatch[1])
+          ? localFileJson(res, 200, { ok: true, job: manager.get(jobMatch[1]) })
+          : localFileJson(res, 404, { ok: false, error: "No running research job with that id." });
+      }
+      const job = manager.get(jobMatch[1]);
+      return job ? localFileJson(res, 200, { ok: true, job }) : localFileJson(res, 404, { ok: false, error: "No research job with that id." });
+    }
+    return localFileJson(res, 404, { ok: false, error: "Unknown knowledge route." });
+  } catch (err) {
+    return localFileJson(res, err.status || 500, { ok: false, error: err.message || String(err) });
+  }
+}
+
 // ── HTTP Server ───────────────────────────────────────────────────────────────
 const server = http.createServer(async (req, res) => {
   if (req.url.startsWith("/api/local-files/")) {
     return handleLocalFileRequest(req, res);
+  }
+  if (req.url === "/api/knowledge" || req.url.startsWith("/api/knowledge/") || req.url.startsWith("/api/knowledge?")) {
+    return handleKnowledgeRequest(req, res);
   }
 
   // CORS preflight
@@ -6879,9 +7139,10 @@ function getLastUserQuery(messages) {
   return "";
 }
 
-// Asks the loaded model whether the latest message needs a web search and, if so, for a
-// standalone query that resolves references to earlier turns ("what about its price?").
-// Returns "" when the model decides no search is needed, or null if planning failed.
+// Asks the loaded model for a standalone search query that resolves references to earlier
+// turns ("what about its price?"). Whether to search at all is decided by skipsWebSearch:
+// small models asked to decide often skip searches for questions about current facts.
+// Returns null if planning failed.
 async function planWebSearchQuery(messages) {
   const recent = messages
     .filter((message) => message?.role === "user" || message?.role === "assistant")
@@ -6895,11 +7156,10 @@ async function planWebSearchQuery(messages) {
       messages: [
         {
           role: "system",
-          content: "You decide whether answering the user's latest message needs a web search. " +
-            "If it does, reply with ONLY a short standalone search query (max 12 words) that includes any names or topics the message refers to from earlier in the conversation. " +
-            "If it does not (greetings, chit-chat, rewriting or explaining text already in the chat, math, coding with no recent facts), reply with ONLY the word NONE.",
+          content: "Write a short, standalone web search query (max 12 words) for the latest user message. " +
+            "Include any names or topics it refers to from earlier in the conversation. Reply with ONLY the query.",
         },
-        { role: "user", content: `Conversation:\n${recent}\n\nSearch query for the latest user message (or NONE):` },
+        { role: "user", content: `Conversation:\n${recent}\n\nSearch query for the latest user message:` },
       ],
       temperature: 0,
       max_tokens: 48,
@@ -6910,8 +7170,7 @@ async function planWebSearchQuery(messages) {
       .replace(/<think>[\s\S]*?<\/think>/g, "")
       .split("\n").map((line) => line.trim()).find(Boolean) || "";
     const query = raw.replace(/^(search query|query)\s*:\s*/i, "").replace(/^["'`]+|["'`]+$/g, "").trim();
-    if (!query) return null;
-    if (/^none\.?$/i.test(query)) return "";
+    if (!query || /^none\.?$/i.test(query)) return null;
     return query.slice(0, 200);
   } catch (err) {
     console.warn("  [web-search] Query planning failed, using the last message:", err.message || err);
@@ -6925,9 +7184,12 @@ async function augmentMessagesWithWebSearch(messages, body) {
   }
   let query = String(body.webQuery || body.query || "").trim();
   if (!query) {
+    const lastUserText = getLastUserQuery(messages);
+    if (skipsWebSearch(lastUserText.replace(/\n?\[Attached File: [\s\S]*$/, ""))) {
+      return { messages, webSources: [], webContext: "", webSkipped: true };
+    }
     const planned = llmReady ? await planWebSearchQuery(messages) : null;
-    if (planned === "") return { messages, webSources: [], webContext: "", webSkipped: true };
-    query = String(planned || getLastUserQuery(messages) || "").trim();
+    query = String(planned || lastUserText.slice(0, 300) || "").trim();
   }
   if (!query) return { messages, webSources: [], webContext: "" };
   console.log(`  [web-search] Query: ${query}`);
@@ -6954,6 +7216,7 @@ async function augmentMessagesWithWebSearch(messages, body) {
     messages: augmentedMessages,
     webSources: result.sources,
     webContext: result.context,
+    webQuery: query,
   };
 }
 
@@ -6962,9 +7225,24 @@ async function doLlmChat(req, res, body, retryCount = 0) {
     const isStream = body.stream === true;
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const webAugmentation = await augmentMessagesWithWebSearch(rawMessages, body);
+    // On an OOM retry the earlier pass already saved any memory and web pages.
+    const knowledge = applyKnowledgeToMessages(
+      webAugmentation.messages,
+      rawMessages,
+      body,
+      req,
+      webAugmentation.webSources.map((s) => s.url),
+      retryCount === 0,
+    );
+    if (retryCount === 0 && webAugmentation.webSources.length) {
+      learnFromWebSources(webAugmentation.webSources, webAugmentation.webQuery || getLastUserQuery(rawMessages), req);
+    }
+    const knowledgeEvent = (knowledge.sources.length || knowledge.memories.length || knowledge.savedMemory)
+      ? { sources: knowledge.sources, memories: knowledge.memories, savedMemory: knowledge.savedMemory }
+      : null;
     const requestData = JSON.stringify({
       model: llmSettings.model || "local-model",
-      messages: webAugmentation.messages,
+      messages: knowledge.messages,
       temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.7,
       max_tokens: Math.max(1, Math.min(4096, Number(body.max_tokens) || Number(body.maxTokens) || 1024)),
       stream: isStream,
@@ -7026,6 +7304,9 @@ async function doLlmChat(req, res, body, retryCount = 0) {
         if (webAugmentation.webSources.length) {
           res.write(`event: web_sources\ndata: ${JSON.stringify({ sources: webAugmentation.webSources })}\n\n`);
         }
+        if (knowledgeEvent) {
+          res.write(`event: knowledge\ndata: ${JSON.stringify(knowledgeEvent)}\n\n`);
+        }
         clientRes.on("data", (chunk) => res.write(chunk));
         clientRes.on("end", () => res.end());
         clientRes.on("error", (err) => res.destroy(err));
@@ -7060,6 +7341,9 @@ async function doLlmChat(req, res, body, retryCount = 0) {
         const result = await requestJson(`http://127.0.0.1:${PORT_LLM}/v1/chat/completions`, JSON.parse(requestData), 300000);
         if (webAugmentation.webSources.length) {
           result.web_sources = webAugmentation.webSources;
+        }
+        if (knowledgeEvent) {
+          result.knowledge = knowledgeEvent;
         }
         return json(res, 200, result);
       } catch (err) {

@@ -68,6 +68,7 @@
 * [What is Portable AI Studio?](#what-is-uncensored-ai-studio)
 * [Key Features](#key-features)
 * [Chat With Your Files](#chat-with-your-files)
+* [Memory, Learning & Research](#memory-learning-research)
 * [Command Line (CLI)](#command-line)
 * [Workspace & Engine Architecture](#workspace-architecture)
 * [Supported Models](#supported-models)
@@ -97,10 +98,11 @@ It brings local AI to the files you already have: open any document, spreadsheet
 
 ## <a id="key-features"></a>🌟 Key Features
 
-*   **100% Offline & Private:** Run inferences locally. No internet, telemetry, cloud logging, or API keys required.
+*   **Private & Offline by Default:** Everything runs locally, with no telemetry, cloud logging or API keys. The internet is only used when you turn on web search, start a research job or ask it to learn a link.
+*   **Learns and Remembers:** Remembers facts you tell it, keeps what it reads on the web, learns pages and files you give it, and researches topics on its own. Every chat draws on that knowledge, stored on your computer.
 *   **Works With Your Local Files:** A built-in file browser opens your Home, Desktop, Documents, Downloads and external drives, so you can attach files without uploading them anywhere.
 *   **Attach Any File Type:** PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, notebooks, ZIP archives, code, images, audio and video are all accepted, by button, drag-and-drop or paste.
-*   **Full Command Line:** Chat with files, generate images, transcribe and speak from the terminal with `./studio`, and pipe text in and out of your scripts.
+*   **Full Command Line:** Chat with files, research topics, generate images, transcribe and speak from the terminal with `./studio`, and pipe text in and out of your scripts.
 *   **Zero-Install Portability:** Entire runtime (Node.js, models, GPU backends) is self-contained. Zero global system environment changes.
 *   **Auto-Configured Acceleration:** Auto-detects hardware specs to load CUDA (Nvidia), ROCm (AMD), Vulkan (Intel/AMD/NVIDIA), Metal (macOS), or OpenVINO (Intel NPU) backends.
 *   **Integrated Model Manager:** Paste Hugging Face URLs to download weights directly, or drag-and-drop local weights to import them.
@@ -138,6 +140,33 @@ Each request is fitted to the loaded model's context size before it is sent. Ear
 
 ---
 
+## <a id="memory-learning-research"></a>🧠 Memory, Learning & Research
+
+The studio builds up its own knowledge base as you use it, and every chat draws on it. The model itself isn't retrained: what it learns is stored as searchable text in `app/knowledge/` on your computer, and the most relevant parts are added to each request automatically.
+
+**How it learns**
+
+| Source | How |
+| :--- | :--- |
+| **Memories** | Say *"remember that I live in Lisbon"* or *"from now on, answer in metric units"* in a chat, or add facts on the **Knowledge** page. Memories are short facts that every chat can see. |
+| **Web searches** | With **Web** on, the pages a chat reads are kept, so later questions can use them without searching again. |
+| **Links** | Paste a link on the Knowledge page to learn a web page, or a PDF, Word, Excel, PowerPoint or EPUB file online. |
+| **Files** | Add files from your computer on the Knowledge page. Every format chat accepts works, and recordings are transcribed. |
+| **Research** | Give it a topic. The loaded model plans several searches, reads the most relevant pages, takes notes on each and writes a cited overview. The notes and the overview are all kept. |
+
+**How chats use it**
+
+*   Each message is matched against the knowledge base (BM25 keyword search, which needs no extra model). Only passages that clearly relate to the question are added, along with your memories, within the room the model's context has left.
+*   Answers cite what they used as `[K1]`, `[K2]` and so on, and list those sources under the reply. Web results are numbered `[1]`, `[2]`.
+*   The **Memory** button next to **Web** in the message box turns this off for a chat. In the CLI, use `--no-knowledge` or `/memory off`.
+
+**The Knowledge page** (in the sidebar) lists your memories and everything learned, with filters and a viewer. You can forget any item, start research and follow its progress, and turn off keeping web pages or saving "remember that…" requests.
+
+> [!NOTE]
+> Research takes a minute or more per page, depending on your computer, because the model reads and summarizes each page. Web search uses DuckDuckGo, with DuckDuckGo Lite and Wikipedia as fallbacks. If searches are rate-limited, wait a few minutes. Like local files, the knowledge base is only available to the app on this computer. Other websites and devices can't read it, and chats from them don't use it.
+
+---
+
 ## <a id="command-line"></a>⌨️ Command Line (CLI)
 
 Everything the studio does is also available from a terminal, with the `studio` command in the project folder (`studio.bat` on Windows). The CLI talks to the running studio, so start it first with `./mac.sh`, `./linux.sh` or `windows.bat`. Models, settings, the image gallery and voice outputs are shared with the web UI.
@@ -157,10 +186,16 @@ git diff | ./studio chat                          # piped text alone becomes the
 ./studio speak "Your build finished" --voice af_bella --play
 ./studio download speech base.en                  # with a progress bar
 ./studio extract slides.pptx                      # show the text a file turns into
+
+./studio research "how heat pumps work" --pages 6 # research a topic into the knowledge base
+./studio learn https://example.com/guide.pdf notes.docx
+./studio remember "I prefer metric units"
+./studio knowledge search "heat pump efficiency" # see what chats will find
 ```
 
 *   **Attach any file** with `-f` (repeatable). The CLI handles files the same way as the web chat (PDF, Office, OpenDocument, EPUB, ZIP, code, images for vision models, audio and video transcribed), and fits each request to the model's context in the same way.
-*   **Interactive chat** keeps the conversation and supports `/attach <files>`, `/web`, `/think`, `/system`, `/model`, `/clear` and `/save chat.md`. Ctrl-C stops a reply in progress.
+*   **Interactive chat** keeps the conversation and supports `/attach <files>`, `/web`, `/memory`, `/remember <fact>`, `/learn <url|file>`, `/think`, `/system`, `/model`, `/clear` and `/save chat.md`. Ctrl-C stops a reply in progress.
+*   **Knowledge**: `studio knowledge` lists everything learned, `studio memories` lists memories, `studio forget <id>` deletes either, and `studio knowledge settings` turns automatic learning on or off. Ctrl-C during `studio research` stops it and keeps what it has learned so far.
 *   **Audio input**: WAV at any sample rate is converted automatically, and macOS converts M4A, MP3, AIFF and others with its built-in tools. On Linux and Windows, other formats need `ffmpeg`.
 *   **Scripting**: `status` and `models` accept `--json`. Errors go to stderr with a non-zero exit code, and `-o` saves results to a file.
 *   Run `./studio help` for every command and option.
@@ -255,6 +290,8 @@ Portable-AI-Studio/
 │   ├── reset/                 # Clean install & environment repair
 │   ├── server/                # UI web server and backend lifecycle manager
 │   ├── cli/                   # Command-line client (studio.cjs) and file extraction
+│   ├── knowledge/             # Memory, knowledge base search and research
+│   ├── search/                # Web search and page fetching
 │   ├── workers/               # Local worker processes
 │   ├── build/                 # Optional source build helpers
 │   └── config/                # Runtime configuration catalogs
@@ -262,6 +299,7 @@ Portable-AI-Studio/
     ├── frontend/              # UI source code (Vite + React)
     ├── models/                # Place image weights here (.safetensors, .gguf, .ckpt)
     ├── llm-models/            # Place text GGUF weights here
+    ├── knowledge/             # What the studio has learned (memories, pages, research)
     └── outputs/               # Saved images and parameters metadata
 ```
 
@@ -367,6 +405,16 @@ Ensure you have a modern web browser installed. Follow the quick guide below for
 <details>
   <summary><strong> An attached file shows up as a description instead of its contents</strong></summary>
   <p>That happens when there is nothing readable to extract: an image sent to a model without vision support (load one with an <code>mmproj</code> file), a scanned PDF (export the pages as images and use a vision model), audio or video with no Whisper model installed (download one in Models), or a binary format. See <a href="#chat-with-your-files">Chat With Your Files</a> for how each type is handled.</p>
+</details>
+
+<details>
+  <summary><strong> Web search or research says it is rate-limited</strong></summary>
+  <p>DuckDuckGo briefly blocks computers that send many searches in a row. The studio then tries DuckDuckGo Lite and Wikipedia, and reports the block only if all of them fail. Wait a few minutes and try again. Research pauses between its searches to make this less likely.</p>
+</details>
+
+<details>
+  <summary><strong> How do I make it forget something?</strong></summary>
+  <p>Open <strong>Knowledge</strong> in the sidebar and use the trash button on a memory or learned item, or run <code>studio forget &lt;id&gt;</code>. To start over, quit the studio and delete the <code>app/knowledge</code> folder.</p>
 </details>
 
 <details>
