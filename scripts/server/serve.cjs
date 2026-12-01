@@ -5219,7 +5219,7 @@ function startImageBackendDownload(backendId, redirectCount = 0, redirectUrl = "
   const client = url.startsWith("https") ? https : http;
   const request = client.get(url, {
     headers: {
-      "User-Agent": "Uncensored-AI-Studio/1.0 (+https://github.com/techjarves/Uncensored-AI-Studio)",
+      "User-Agent": "Portable-Local-Studio/1.0 (+https://github.com/marcosfermin/Portable-Local-Studio)",
       "Accept": "application/zip, application/octet-stream, */*",
     },
   }, (response) => {
@@ -5451,7 +5451,7 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
   const client = url.startsWith("https") ? https : http;
   const request = client.get(url, {
     headers: {
-      "User-Agent": "Uncensored-AI-Studio/1.0 (+https://github.com/techjarves/Uncensored-AI-Studio)",
+      "User-Agent": "Portable-Local-Studio/1.0 (+https://github.com/marcosfermin/Portable-Local-Studio)",
       "Accept": "application/octet-stream, application/x-safetensors, */*",
       "Referer": "https://huggingface.co/",
     },
