@@ -19,9 +19,41 @@ test("a large attachment is cut to fit the model's context and keeps the questio
   assert.ok(result.truncatedChars > 0);
   const last = result.messages.at(-1).content;
   assert.ok(last.startsWith(question));
-  assert.match(last, /attached content truncated/);
+  assert.match(last, /content truncated/);
   assert.equal(result.messages[0].role, "system");
   assert.ok(estimateRequestTokens(last) < 16384);
+});
+
+// Mirrors TextChat.sendMessage: attachments are wrapped in newlines, then the whole text is trimmed
+function composeLikeChat(question, files) {
+  let documentContext = "";
+  files.forEach(({ name, content }) => { documentContext += `\n[Attached File: ${name}]\n${content}\n`; });
+  return { documentContext, text: [question, documentContext].filter(Boolean).join("\n\n").trim() };
+}
+
+for (const question of ["Summarize this file", ""]) {
+  test(`attachments composed like the chat are cut to fit (question: ${question ? "yes" : "none"})`, async () => {
+    const { fitMessagesToContext } = await load();
+    const { documentContext, text } = composeLikeChat(question, [{ name: "big.pdf", content: "word ".repeat(42000) }]);
+    const result = fitMessagesToContext(
+      [{ role: "system", content: "You are a helpful local AI assistant." }, { role: "user", content: text }],
+      { contextSize: 16384, reserveTokens: 768, attachmentText: documentContext },
+    );
+    assert.equal(result.fits, true);
+    assert.ok(result.truncatedChars > 0);
+    const last = result.messages.at(-1).content;
+    if (question) assert.ok(last.startsWith(question));
+    assert.match(last, /\[Attached File: big\.pdf\]/);
+    assert.match(last, /content truncated/);
+  });
+}
+
+test("text that can't be matched is still cut from the end, keeping the opening", async () => {
+  const { fitMessagesToContext } = await load();
+  const text = "My question first.\n" + "z".repeat(100000);
+  const result = fitMessagesToContext([{ role: "user", content: text }], { contextSize: 8192, reserveTokens: 768, attachmentText: "not present" });
+  assert.equal(result.fits, true);
+  assert.ok(result.messages[0].content.startsWith("My question first."));
 });
 
 test("older turns are dropped before the new attachment is cut, and history starts with a user turn", async () => {

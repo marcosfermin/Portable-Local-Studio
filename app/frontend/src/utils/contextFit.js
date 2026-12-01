@@ -63,19 +63,29 @@ export function fitMessagesToContext(messages, { contextSize, reserveTokens = 10
     }
   }
 
-  // 2) Cut the attached-file text in the newest message.
+  // 2) Cut the attached-file text in the newest message. The caller may have trimmed
+  //    the composed text, so match the attachment without its surrounding whitespace.
+  //    If it still can't be found, cut from the end of the message instead.
   const lastIndex = result.length - 1;
   const overBy = totalTokens(result) - budget;
-  if (overBy > 0 && attachmentText) {
+  if (overBy > 0) {
     const last = result[lastIndex];
     const text = getText(last);
-    const at = text.lastIndexOf(attachmentText);
-    if (at !== -1) {
-      const removeChars = Math.min(attachmentText.length, overBy * CHARS_PER_TOKEN + 200);
-      const keep = attachmentText.length - removeChars;
-      const note = `\n\n[... attached content truncated: ${removeChars.toLocaleString()} of ${attachmentText.length.toLocaleString()} characters removed so the request fits the model's ${Number(contextSize).toLocaleString()}-token context. Load the model with a larger context size to include more ...]`;
-      const shortened = attachmentText.slice(0, Math.max(0, keep)) + note;
-      result[lastIndex] = withText(last, text.slice(0, at) + shortened + text.slice(at + attachmentText.length));
+    const target = String(attachmentText || "").trim();
+    let start = target ? text.lastIndexOf(target) : -1;
+    let length = target.length;
+    if (start === -1) {
+      // Keep the opening of the message (where the question usually is)
+      const protectedChars = Math.min(text.length, 2000);
+      start = protectedChars;
+      length = text.length - protectedChars;
+    }
+    if (length > 0) {
+      const removeChars = Math.min(length, overBy * CHARS_PER_TOKEN + 600);
+      const cuttable = text.slice(start, start + length);
+      const note = `\n\n[... content truncated: ${removeChars.toLocaleString()} of ${length.toLocaleString()} characters removed so the request fits the model's ${Number(contextSize).toLocaleString()}-token context. Load the model with a larger context size to include more ...]`;
+      const shortened = cuttable.slice(0, length - removeChars) + note;
+      result[lastIndex] = withText(last, text.slice(0, start) + shortened + text.slice(start + length));
       truncatedChars = removeChars;
     }
   }
